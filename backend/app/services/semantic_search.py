@@ -19,15 +19,52 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-try:
-    import sqlite_vec
-    from sentence_transformers import SentenceTransformer
+sqlite_vec = None
+SentenceTransformer = None
+_IMPORT_ERROR: Optional[str] = None
+_DEPS_LOADED = False
+_DEPS_LOCK = threading.Lock()
 
-    _IMPORT_ERROR = None
-except Exception as e:  # noqa: BLE001
-    sqlite_vec = None
-    SentenceTransformer = None
-    _IMPORT_ERROR = f"{type(e).__name__}: {e}"
+
+def _ensure_deps() -> bool:
+    """Lazy-load sqlite_vec dan sentence_transformers saat pertama kali dipakai
+    agar import modul semantic_search tidak memblokir startup Uvicorn/FastAPI."""
+    global sqlite_vec, SentenceTransformer, _IMPORT_ERROR, _DEPS_LOADED
+
+    if _IMPORT_ERROR is not None:
+        return False
+
+    if sqlite_vec is not None and SentenceTransformer is not None:
+        return True
+
+    if _DEPS_LOADED:
+        return False
+
+    with _DEPS_LOCK:
+        if _IMPORT_ERROR is not None:
+            return False
+        if sqlite_vec is not None and SentenceTransformer is not None:
+            return True
+        if _DEPS_LOADED:
+            return False
+
+        try:
+            if sqlite_vec is None:
+                import sqlite_vec as _sqlite_vec
+
+                sqlite_vec = _sqlite_vec
+            if SentenceTransformer is None:
+                from sentence_transformers import (
+                    SentenceTransformer as _SentenceTransformer,
+                )
+
+                SentenceTransformer = _SentenceTransformer
+        except Exception as e:  # noqa: BLE001
+            _IMPORT_ERROR = f"{type(e).__name__}: {e}"
+        finally:
+            _DEPS_LOADED = True
+
+    return _IMPORT_ERROR is None
 
 
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
@@ -118,12 +155,25 @@ class SemanticSearchEngine:
         self.log = logger or logging.getLogger(__name__)
         self._model = None
         self._import_error = _IMPORT_ERROR
-        self._available = _IMPORT_ERROR is None
+        self._available: Optional[bool] = None if _IMPORT_ERROR is None else False
         self._lock = threading.RLock()
         self._model_lock = threading.Lock()
 
+    def _check_available(self) -> bool:
+        if self._available is False:
+            return False
+        if self._import_error is not None:
+            self._available = False
+            return False
+        ok = _ensure_deps()
+        self._import_error = _IMPORT_ERROR
+        self._available = ok
+        return ok
+
     def _load_model(self):
-        if self._model is None and self._available:
+        if not self._check_available():
+            return None
+        if self._model is None:
             with self._model_lock:
                 if self._model is None:
                     self.log.info(f"Memuat model embedding: {MODEL_NAME}")
@@ -131,9 +181,10 @@ class SemanticSearchEngine:
         return self._model
 
     def is_available(self) -> bool:
-        return self._available
+        return self._check_available()
 
     def _open_db(self):
+        _ensure_deps()
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(str(self.index_path), timeout=30.0)
         db.enable_load_extension(True)
@@ -164,7 +215,7 @@ class SemanticSearchEngine:
         return rel, fpath
 
     def index_project(self, force: bool = False) -> str:
-        if not self._available:
+        if not self._check_available():
             return f"[SEMANTIC_SEARCH UNAVAILABLE] {self._import_error}"
         try:
             model = self._load_model()
@@ -263,7 +314,7 @@ class SemanticSearchEngine:
             return f"[SEMANTIC_SEARCH ERROR] Indexing gagal: {type(e).__name__}: {e}"
 
     def search(self, query: str, top_k: int = DEFAULT_TOP_K) -> str:
-        if not self._available:
+        if not self._check_available():
             return f"[SEMANTIC_SEARCH UNAVAILABLE] {self._import_error}"
         if not self.index_path.exists():
             return "[SEMANTIC_SEARCH ERROR] Index belum dibuat. Jalankan index_semantic_search dulu."
@@ -336,7 +387,7 @@ class SemanticSearchEngine:
         db.execute("DELETE FROM indexed_files WHERE path = ?", (rel,))
 
     def remove_file(self, file_path: str) -> None:
-        if not self._available or not self.index_path.exists():
+        if not self._check_available() or not self.index_path.exists():
             return
         norm = self._normalize_rel_path(file_path)
         if norm is None:
@@ -351,7 +402,7 @@ class SemanticSearchEngine:
                 db.close()
 
     def index_file(self, file_path: str) -> None:
-        if not self._available or not self.index_path.exists():
+        if not self._check_available() or not self.index_path.exists():
             return
         norm = self._normalize_rel_path(file_path)
         if norm is None:
