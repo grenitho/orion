@@ -115,7 +115,7 @@ ROLE_PROMPTS = {
         "ONLY inside your assigned file scope; writes outside the scope are "
         "rejected by the system. Follow all project rules and active milestone "
         "constraints attached below (including test-first and security rules), "
-        "and fix the root cause completely rather than superficial UI patches. "
+        "and fix the root cause completely rather than superficial UI patches. If the task requests BOTH tests (e.g., tests/test_*.py) and application code fixes, you MUST modify BOTH the test files and the application files inside your scope - never stop after writing only test files. "
         "Do not ask the user anything. Finish with a short report: files "
         "changed, what was done, what was left out."
         + _CLAIM_DISCIPLINE

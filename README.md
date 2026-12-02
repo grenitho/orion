@@ -64,6 +64,7 @@ Most AI coding assistants fail in two predictable ways: they **stop halfway** th
 ```
 
 See [SECURITY.md](SECURITY.md) for the complete threat model and explicit security boundaries.
+- **Project Docs Guide:** [docs/PROJECT_DOCS_GUIDE.md](docs/PROJECT_DOCS_GUIDE.md) - Standar tata letak 7 dokumen proyek (root + docs/).
 
 ---
 
