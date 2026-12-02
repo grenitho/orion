@@ -4,7 +4,7 @@ import { ensureBackendRunning } from './backendManager';
 const BASE_URL = 'http://127.0.0.1:8000';
 
 export class BackendService {
-    async healthCheck(timeoutMs = 1500): Promise<boolean> {
+    async healthCheck(timeoutMs = 3000): Promise<boolean> {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {

@@ -263,6 +263,24 @@ KATA_PENOLAKAN_JUJUR = (
 )
 
 
+_KATA_BENDA_UI_SEBELUM_TAMBAH = frozenset({
+    "fitur",
+    "tombol",
+    "menu",
+    "form",
+    "formulir",
+    "modal",
+    "halaman",
+    "tab",
+    "button",
+})
+
+
+def _kata_benda_ui_sebelum(rendah: str, idx: int) -> bool:
+    kata = rendah[:idx].split()
+    return bool(kata) and kata[-1] in _KATA_BENDA_UI_SEBELUM_TAMBAH
+
+
 def kalimat_perintah_kerja(teks: str) -> str:
     """First non-interrogative sentence of the turn instruction ordering
     MUTATING work (empty = nothing was ordered that a file mutation would satisfy)."""
@@ -277,9 +295,16 @@ def kalimat_perintah_kerja(teks: str) -> str:
             continue
         rp = potongan.lower()
         for k in KATA_KERJA_MUTASI:
-            idx = rp.find(k)
-            if idx >= 0 and not _ternegasi(rp, idx):
-                return potongan[:200]
+            pos = 0
+            while True:
+                idx = rp.find(k, pos)
+                if idx < 0:
+                    break
+                if not _ternegasi(rp, idx) and not (
+                    k.strip() in ("tambah", "add") and _kata_benda_ui_sebelum(rp, idx)
+                ):
+                    return potongan[:200]
+                pos = idx + len(k)
     return ""
 
 

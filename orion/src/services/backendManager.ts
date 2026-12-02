@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { exec, ChildProcess } from 'child_process';
+import { exec, spawn, ChildProcess } from 'child_process';
 import * as path from 'path';
 import * as net from 'net';
 import * as fs from 'fs';
@@ -455,10 +455,13 @@ async function _ensureBackendRunningInternal(): Promise<boolean> {
         return false;
     }
 
-    const command = `"${venvPython}" -m uvicorn app.main:app --host 127.0.0.1 --port 8000`;
-    console.log(`[BACKEND] Running command: ${command}`);
+    const uvicornArgs = '-m uvicorn app.main:app --host 127.0.0.1 --port 8000'.split(' ');
+    console.log(`[BACKEND] Running command: "${venvPython}" ${uvicornArgs.join(' ')}`);
 
-    backendProcess = exec(command, { cwd: backendPath });
+    backendProcess = spawn(venvPython, uvicornArgs, {
+        cwd: backendPath,
+        windowsHide: true,
+    });
     ownedByThisWindow = true;
 
     backendProcess.stdout?.on('data', (data) => console.log(`[BACKEND OUT] ${data}`));
@@ -476,10 +479,10 @@ async function _ensureBackendRunningInternal(): Promise<boolean> {
         console.warn(`[BACKEND] Backend process exited early with code ${code}.`);
     });
 
-    // Gradual 500ms polling up to 20s (40 attempts) to tolerate cold-start / MCP / model loading
-    const maxAttempts = 40;
+    // Polling 500ms hingga 45 detik (90 percobaan) selama proses Python masih hidup
+    const maxAttempts = 90;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const health = await fetchWithTimeout(`${BACKEND_BASE_URL}/health`, orionHeaders(), 1000);
+        const health = await fetchWithTimeout(`${BACKEND_BASE_URL}/health`, orionHeaders(), 2000);
         const hb = (health && health.status === 200 ? health.body : null) as HealthInfo | null;
         if (hb && hb.app === 'orion-backend') {
             console.log(`[BACKEND] ✅ Backend is up! (version ${hb.version}, pid ${hb.pid})`);
@@ -488,8 +491,7 @@ async function _ensureBackendRunningInternal(): Promise<boolean> {
             return true;
         }
         if (exitCode !== null) {
-            // Another window may have won the port-8000 race right as we spawned; check /health once more
-            const raceHealth = await fetchWithTimeout(`${BACKEND_BASE_URL}/health`, orionHeaders(), 1200);
+            const raceHealth = await fetchWithTimeout(`${BACKEND_BASE_URL}/health`, orionHeaders(), 1500);
             const rhb = (raceHealth && raceHealth.status === 200 ? raceHealth.body : null) as HealthInfo | null;
             if (rhb && rhb.app === 'orion-backend') {
                 ownedByThisWindow = false;
@@ -498,7 +500,7 @@ async function _ensureBackendRunningInternal(): Promise<boolean> {
             }
             console.error(`[BACKEND] ❌ FAILED: the backend process exited (code ${exitCode}) before listening on port 8000.`);
             await vscode.window.showErrorMessage(
-                `Orion: the backend process exited (code ${exitCode}) before it could listen on port 8000. Common causes: another application grabbed the port at the last moment, or the backend failed during startup — see .orion/logs/orion_stdout.log inside the project folder for the exact error.`,
+                `Orion: the backend process exited (code ${exitCode}) before it could listen on port 8000. See .orion/logs/orion_stdout.log for details.`,
                 'Retry'
             ).then(pick => {
                 if (pick === 'Retry') { return ensureBackendRunning(); }
@@ -507,8 +509,8 @@ async function _ensureBackendRunningInternal(): Promise<boolean> {
             return false;
         }
         await new Promise(resolve => setTimeout(resolve, 500));
-        if (attempt % 4 === 0) {
-            console.log(`[BACKEND] Waiting for backend... (${attempt * 0.5}s / 20s)`);
+        if (attempt % 10 === 0) {
+            console.log(`[BACKEND] Waiting for backend... (${attempt * 0.5}s / 45s)`);
         }
     }
 
@@ -598,30 +600,39 @@ export function startStaleWatchdog(): void {
 // >>> END OF UPDATE-020 stale watchdog ====================================
 
 export async function killPort8000(): Promise<boolean> {
-    // 1. If WE spawned the backend, kill our own child first (cleanest).
     if (backendProcess && !backendProcess.killed) {
         try { backendProcess.kill(); } catch { /* already gone */ }
         backendProcess = null;
     }
-    // 2. Then sweep any orphan process still listening on 8000 (the backend
-    //    survives VS Code restarts by design — deactivate() is empty).
+    ownedByThisWindow = false;
+
     const sweeper = process.platform === 'win32'
-        ? 'for /f "tokens=5" %a in (\'netstat -ano -p tcp ^| findstr :8000 ^| findstr LISTENING\') do taskkill /F /PID %a'
+        ? 'for /f "tokens=5" %a in (\'netstat -ano -p tcp ^| findstr ":8000 " ^| findstr LISTENING\') do taskkill /F /PID %a'
         : "lsof -ti tcp:8000 -sTCP:LISTEN | xargs -r kill -9";
     await new Promise<void>((resolve) => {
         const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
         exec(sweeper, { shell }, () => resolve());
-        setTimeout(resolve, 4000); // never hang the wizard on a stuck sweep
+        setTimeout(resolve, 4000);
     });
-    await new Promise(resolve => setTimeout(resolve, 500));
-    const stillUp = await checkPort(8000);
-    console.log(`[BACKEND] killPort8000: port 8000 ${stillUp ? 'STILL IN USE' : 'free'}`);
-    return !stillUp;
+
+    // Tunggu sampai OS benar-benar melepas port 8000 (maksimal 3 detik)
+    for (let i = 0; i < 6; i++) {
+        if (!(await checkPort(8000))) {
+            console.log('[BACKEND] killPort8000: port 8000 free');
+            return true;
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    console.log('[BACKEND] killPort8000: port 8000 STILL IN USE');
+    return false;
 }
 
 /** Kill whatever answers on port 8000, then run the normal auto-start. */
 export async function restartBackend(): Promise<void> {
-    console.log('[BACKEND] === RESTART REQUESTED (Setup Wizard) ===');
+    console.log('[BACKEND] === RESTART REQUESTED ===');
+    if (ensureInFlight) {
+        await ensureInFlight.catch(() => false);
+    }
     await killPort8000();
     await ensureBackendRunning();
 }
@@ -635,8 +646,7 @@ export async function restartBackend(): Promise<void> {
 // after uvicorn binds 8000), so the comparison is pure filesystem
 // math: mtime(.env) > started_at => a restart is owed. +1s grace so
 // a wizard save-then-restart sequence never flags itself.
-export function envNewerThanBoot(backendPath: string):
-    { newer: boolean; envAt: number; startedAt: number; minutes: number } | null {
+export function envNewerThanBoot(backendPath: string): { newer: boolean; envAt: number; startedAt: number; minutes: number } | null {
     const pidInfo = readPidFile(backendPath);
     if (!pidInfo || typeof pidInfo.started_at !== 'number') { return null; }
     let envAt: number;

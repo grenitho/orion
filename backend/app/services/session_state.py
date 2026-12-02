@@ -68,6 +68,7 @@ class SessionState:
     files_changed_this_turn: list = field(default_factory=list)
     pending_system_notices: list = field(default_factory=list)
     pending_image: object = None
+    turn_images: list = field(default_factory=list)
     nudge_count: int = 0
     verifikasi_count: int = 0
     subagent_calls: int = 0
@@ -275,6 +276,7 @@ class SessionState:
     def reset_per_turn(self) -> None:
         """Clear the turn-scoped records when the state is reused for a new turn."""
         self.files_changed_this_turn = []
+        self.turn_images = []
         self.pending_system_notices = []
         self.subagent_calls = 0
         self.terminal_ok = 0

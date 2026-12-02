@@ -3,6 +3,12 @@
 All notable changes to the Orion extension are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.5.1] - 2026-11-08
 
 ### Changed
@@ -10,6 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added a **Refresh Status** button to the MCP tab to manually poll server health without leaving the panel.
 - The Data tab now clearly lists all local file paths (config, MCP, semantic index, history, logs) for easy navigation.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.4.5] - 2026-10-31
 
 Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
@@ -38,6 +50,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   `ROUTER_FALLBACK` can still demote one group to the very end, labelled
   "(Last Resort)" in logs.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.4.1] - 2026-10-26
 
 ### Added
@@ -51,6 +69,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   is a secondary action with an explicit border fallback, per the UI rule
   that themes may render secondary backgrounds transparent.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.4.0] - 2026-10-25
 
 ### Added
@@ -65,6 +89,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   folder (repo root or backend folder), writes the GLOBAL
   `orion.backendPath`, restarts the backend and reports readiness.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.3.3] - 2026-10-25
 
 ### Changed
@@ -79,6 +109,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   The ASCII-only parse-error beacon from 0.3.2 stays as the permanent
   tripwire.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.3.2] - 2026-10-25
 
 ### Added
@@ -92,6 +128,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   replaced with explicit escapes), removing a whole class of
   encoding/transport oddities from the parse path.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.3.1] - 2026-10-25
 
 ### Fixed
@@ -107,6 +149,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   extension host logs `[ORION] chat webview inline script booted` — the
   missing diagnostic signal from the incident above.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.3.0] - 2026-10-23
 
 ### Added
@@ -131,6 +179,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   OpenAI-compatible provider group right there); all user-facing output is
   now English (Indonesian walkthrough stays in `docs/PANDUAN_SETUP.md`).
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.2.0] - 2026-10-23
 
 ### Added
@@ -152,6 +206,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   (never deleted) and announced with a `📥 Inbox: …` activity line — no
   extension UI required. See `docs/INBOX_AND_PROFILES.md`.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.1.1] - 2026-10-23
 
 ### Changed
@@ -160,6 +220,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   prompts, and the per-project `mcp_enabled` master switch. The
   Marketplace listing stays at 0.1.0.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.1.0] - 2026-10-22
 
 ### Added
@@ -170,6 +236,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   `🤖 Sub-agent …` activity lines around every delegation. First public
   Marketplace release.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.0.10] - 2026-10-21
 
 ### Added
@@ -224,6 +296,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   notice; `GET /health` additionally reports the running Python
   executable/prefix so a wrong-stack backend is diagnosable.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.0.9] - 2026-10-21
 
 ### Added
@@ -248,6 +326,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
 - Walkthrough step 1 now points at the Setup Wizard first and the
   one-line PowerShell installer second.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.0.8] - 2026-10-20
 
 ### Added
@@ -286,6 +370,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
 - A failing pre-flight `/set-project` call no longer aborts the chat
   request before `/chat` runs.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.0.7] - 2026-10-19
 
 ### Changed
@@ -295,6 +385,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   unchanged. Uninstall the old `grenitho.orion` before installing this
   version so two copies never run backends side by side.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.0.6] - 2026-10-19
 
 ### Added
@@ -304,6 +400,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   the health probe now answers 401 without it. Closes the last outstanding
   SECURITY.md hardening promise.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.0.5] - 2026-10-19
 
 ### Added
@@ -329,6 +431,12 @@ Companion backend: **0.10.22** (UPDATE-025 commits 16–18).
   (2,769 → 569 lines). Verified by byte-identical SSE baseline recordings
   and 97 automated tests.
 
+## [0.5.4] - 2026-11-29
+
+### Fixed
+- Perpanjang batas cold-start backend menjadi 45 detik dengan direct spawn() agar tidak memicu false-positive timeout saat restart dari VS Code.
+- Tunda semantic auto-index 5 detik saat startup dan prioritaskan cache lokal HuggingFace agar handshake awal tidak tertahan.
+- Pertegas penanda pesan pengguna terbaru di agent_loop.py dan filter blok Drafting response: internal di stream_utils.py.
 ## [0.0.1 – 0.0.4]
 
 - Agentic loop with todo tracking, terminal approval modal, post-edit

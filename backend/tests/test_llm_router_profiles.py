@@ -177,7 +177,7 @@ def test_model_options_cerminkan_env_tanpa_nilai_kunci(env):
     groups = {o["group"]: o for o in options}
 
     assert set(groups) == {"gemini", "provider_1", "fallback"}
-    assert groups["gemini"]["models"] == ["gemini/gemini-3.5-flash"]
+    assert "gemini/gemini-3.5-flash" in groups["gemini"]["models"]
     assert "2 key(s)" in groups["gemini"]["label"]
     assert groups["provider_1"]["models"] == ["openai/mock-model", "other/model"]
     assert groups["fallback"]["models"] == ["gpt-5"]

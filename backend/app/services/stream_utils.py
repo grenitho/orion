@@ -217,6 +217,50 @@ def prose_perencanaan(teks: str) -> bool:
     return any(k.startswith(_OPENER_PERENCANAAN) for k in kalimat)
 
 
+_RE_DRAFTING_HANDOFF = re.compile(
+    r"^\s*(?:\*{0,2})(?:drafting response|draft response|thinking process|thought process|internal reasoning)\s*:.*?"
+    r"(?:ready to output|ready to respond|final response|final answer)\s*[.:]?\s*",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_MARKER_DRAFTING_AWAL = (
+    "drafting response:",
+    "draft response:",
+    "thinking process:",
+    "thought process:",
+    "let's double-check all constraints:",
+)
+
+
+def buang_drafting_internal(teks: str) -> str:
+    """Buang blok penyusunan internal model (mis. 'Drafting response: ... Ready to output.')
+    meskipun panjangnya > 600 karakter atau menempel langsung ke kalimat jawaban."""
+    if not teks:
+        return teks
+
+    hasil = _RE_DRAFTING_HANDOFF.sub("", teks, count=1).lstrip()
+    if hasil and hasil != teks:
+        return hasil
+
+    par = [p for p in re.split(r"\n{2,}", teks) if p.strip()]
+    if len(par) > 1 and par[0].lstrip().lower().startswith(_MARKER_DRAFTING_AWAL):
+        i = 1
+        while i < len(par):
+            low_p = par[i].lstrip().lower()
+            if (
+                low_p.startswith(_MARKER_DRAFTING_AWAL)
+                or "double-check all constraints" in low_p
+                or ("- language:" in low_p and "first sentence" in low_p)
+            ):
+                i += 1
+            else:
+                break
+        if i < len(par):
+            return "\n\n".join(par[i:]).lstrip()
+
+    return teks
+
+
 def catatan_untuk_user(teks: str) -> bool:
     """UPDATE-026 P2: Filter monolog bahasa Inggris & instruksi sistem."""
     t = (teks or "").strip()
@@ -239,6 +283,9 @@ def catatan_untuk_user(teks: str) -> bool:
         "according to policy",
         "let's respond",
         "my analysis",
+        "drafting response:",
+        "ready to output",
+        "double-check all constraints",
     )
     if any(k in low for k in _kata_terlarang):
         return False
@@ -356,8 +403,21 @@ def buang_gema_suntikan(teks: str) -> str:
     return "\n\n".join(sisa).strip()
 
 
+def buang_duplikat_awal(teks: str, sudah_dikirim: list[str] | None) -> str:
+    """Hilangkan fragmen awal bila identik dengan catatan yang sudah dikirim saat tool_calls."""
+    if not teks or not sudah_dikirim:
+        return teks
+    hasil = teks.lstrip()
+    for fragmen in sudah_dikirim:
+        f = (fragmen or "").strip()
+        if f and hasil.startswith(f):
+            hasil = hasil[len(f):].lstrip()
+    return hasil
+
+
 def bersih_closing(teks: str, file_berubah: int | None = None) -> str:
     """One entry point for both closing sites."""
+    teks = buang_drafting_internal(teks)
     teks = buang_gema_suntikan(teks)
     if file_berubah is not None:
         teks = buang_klaim_file_bila_nihil(teks, file_berubah)

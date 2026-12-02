@@ -171,13 +171,18 @@ class SemanticSearchEngine:
         return ok
 
     def _load_model(self):
-        if not self._check_available():
+        if not self._check_available() or SentenceTransformer is None:
             return None
         if self._model is None:
             with self._model_lock:
                 if self._model is None:
                     self.log.info(f"Memuat model embedding: {MODEL_NAME}")
-                    self._model = SentenceTransformer(MODEL_NAME)
+                    try:
+                        self._model = SentenceTransformer(  # type: ignore[call-arg]
+                            MODEL_NAME, local_files_only=True
+                        )
+                    except Exception:
+                        self._model = SentenceTransformer(MODEL_NAME)
         return self._model
 
     def is_available(self) -> bool:

@@ -881,6 +881,11 @@ export class SetupWizardPanel {
         block.push('DEFAULT_MODEL=' + defaultModel);
         if (geminiDisabled) { block.push('GEMINI_DISABLED=true'); }
         if (routerFallback) { block.push('ROUTER_FALLBACK=' + routerFallback); }
+        // Preserve global sub-agent model profiles saved from the Sub-agent card
+        for (const subKey of ['SUBAGENT_EXPLORER_MODEL', 'SUBAGENT_VERIFIER_MODEL', 'SUBAGENT_WORKERS_MODEL']) {
+            const m = existing.match(new RegExp('^' + subKey + '=(.+)$', 'm'));
+            if (m && m[1].trim()) { block.push(subKey + '=' + m[1].trim()); }
+        }
         groups.forEach((g, i) => {
             const n = i + 1;
             if (g.name) { block.push('PROVIDER_' + n + '_NAME=' + g.name); }
