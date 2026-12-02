@@ -185,7 +185,9 @@ setup_logging()
 logger = get_logger("orion.main")
 
 
-def _atomic_write_json(target_path: str, payload: dict, trailing_newline: bool = False) -> None:
+def _atomic_write_json(
+    target_path: str, payload: dict, trailing_newline: bool = False
+) -> None:
     """Write JSON atomically using a PID+UUID temp file and os.replace."""
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     tmp_path = f"{target_path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
@@ -240,7 +242,10 @@ async def lifespan(_app: FastAPI):
     # >>> P9.0: Stop MCP subprocesses across ALL active ProjectContexts
     stopped_managers = set()
     for _proj_ctx in list(_project_contexts.values()):
-        if _proj_ctx.mcp_manager is not None and id(_proj_ctx.mcp_manager) not in stopped_managers:
+        if (
+            _proj_ctx.mcp_manager is not None
+            and id(_proj_ctx.mcp_manager) not in stopped_managers
+        ):
             stopped_managers.add(id(_proj_ctx.mcp_manager))
             await _proj_ctx.mcp_manager.stop_all()
     if mcp_manager is not None and id(mcp_manager) not in stopped_managers:
@@ -309,7 +314,9 @@ class ProjectContext:
     project_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     sessions: dict[str, SessionContext] = field(default_factory=dict)
 
-    def get_or_create_session(self, session_id: str | None = "default") -> SessionContext:
+    def get_or_create_session(
+        self, session_id: str | None = "default"
+    ) -> SessionContext:
         sid = normalisasi_session_id(session_id)
         self.evict_idle_sessions()
         sess = self.sessions.get(sid)
@@ -438,7 +445,11 @@ def _sync_legacy_globals(proj_ctx: ProjectContext) -> SessionContext:
 
 def _is_legacy_active_path(project_path: str) -> bool:
     """True when project_path corresponds to the active legacy single-window project."""
-    cm_path = getattr(context_manager, "project_path", None) if context_manager is not None else None
+    cm_path = (
+        getattr(context_manager, "project_path", None)
+        if context_manager is not None
+        else None
+    )
     if cm_path and os.path.realpath(cm_path) == os.path.realpath(project_path):
         return True
     if _active_project_path is None:
@@ -450,7 +461,9 @@ def _resolve_project_context(project_path: str | None = None) -> ProjectContext 
     """Resolve explicit project_path or fall back strictly to context_manager.project_path."""
     target = project_path
     if target is None:
-        if context_manager is not None and getattr(context_manager, "project_path", None):
+        if context_manager is not None and getattr(
+            context_manager, "project_path", None
+        ):
             target = context_manager.project_path
     if not target:
         return None
@@ -526,7 +539,10 @@ def _resolve_session_context(
         )
     )
     if is_legacy_default:
-        if context_manager is not _synced_context_manager and context_manager is not None:
+        if (
+            context_manager is not _synced_context_manager
+            and context_manager is not None
+        ):
             sess_ctx.context_manager = context_manager
         if todo_manager is not _synced_todo_manager:
             sess_ctx.todo_manager = todo_manager
@@ -535,7 +551,9 @@ def _resolve_session_context(
     return proj_ctx, sess_ctx
 
 
-def _get_project_lock(project_path: str, session_id: str | None = "default") -> asyncio.Lock:
+def _get_project_lock(
+    project_path: str, session_id: str | None = "default"
+) -> asyncio.Lock:
     proj_ctx, sess_ctx = _resolve_session_context(project_path, session_id)
     if sess_ctx is not None:
         return sess_ctx.lock
@@ -613,7 +631,9 @@ def load_orion_config(project_path: str, target_config: dict | None = None) -> d
                     target_config.clear()
                     target_config.update(merged)
                 if target_config is None or _is_legacy_active_path(project_path):
-                    orion_config = target_config if target_config is not None else merged
+                    orion_config = (
+                        target_config if target_config is not None else merged
+                    )
                 print(f"[ORION CONFIG] ✅ Loaded successfully: {merged}")
                 print(
                     f"[ORION CONFIG] max_iterations value: {merged.get('max_iterations')}"
@@ -769,7 +789,11 @@ async def mcp_config(request: McpConfigRequest):
     if proj_ctx is not None:
         async with proj_ctx.project_lock:
             result = await active_mcp.apply_config_op(request.op, op_payload)
-            if result["success"] and request.op == "master_switch" and isinstance(request.enabled, bool):
+            if (
+                result["success"]
+                and request.op == "master_switch"
+                and isinstance(request.enabled, bool)
+            ):
                 proj_ctx.orion_config["mcp_enabled"] = request.enabled
     else:
         result = await active_mcp.apply_config_op(request.op, op_payload)
@@ -983,7 +1007,7 @@ def _config_defaults() -> dict:
         "max_iterations": 20,
         "token_budget_threshold": 12000,
         "subagents_enabled": True,
-    "strict_worker_coding": True,
+        "strict_worker_coding": True,
         "subagent_max_per_turn": 3,
         "subagent_max_iterations": 6,
         "subagent_workers_max": 3,
@@ -1214,7 +1238,9 @@ async def set_project(request: ProjectPathRequest):
             pass
 
         default_sess = proj_ctx.get_or_create_session("default")
-        default_sess.context_manager.set_project_path(request.path, session_id="default")
+        default_sess.context_manager.set_project_path(
+            request.path, session_id="default"
+        )
         default_sess.state = SessionState.muat_checkpoint(
             request.path, session_id="default"
         )
@@ -1324,6 +1350,7 @@ async def _trigger_semantic_auto_index(
         return
     _semantic_indexing_projects.add(proj_key)
     try:
+        await asyncio.sleep(5)
         loop = asyncio.get_running_loop()
         res = await loop.run_in_executor(None, executor.index_semantic_search)
         logger.info("[SEMANTIC AUTO-INDEX] (%s) selesai: %s", reason, str(res)[:120])
@@ -1373,12 +1400,16 @@ async def chat_with_orion(request: ChatRequest):
     )
     active_cm = sess_ctx.context_manager if sess_ctx else context_manager
     active_executor = proj_ctx.tool_executor if proj_ctx else tool_executor
-    active_map = (
-        (proj_ctx.project_map if proj_ctx else "")
-        or getattr(active_cm, "project_map", "")
+    active_map = (proj_ctx.project_map if proj_ctx else "") or getattr(
+        active_cm, "project_map", ""
     )
 
-    if not active_map or active_executor is None or proj_ctx is None or sess_ctx is None:
+    if (
+        not active_map
+        or active_executor is None
+        or proj_ctx is None
+        or sess_ctx is None
+    ):
 
         async def error_gen():
             yield sse.ev("error", text="Please set a project first.")
@@ -1469,9 +1500,7 @@ async def chat_with_orion(request: ChatRequest):
 
             _sel = str(_editor_ctx.get("selection") or "")
             if _sel:
-                _editor_block += (
-                    f"\n\nTEXT THE USER CURRENTLY HAS SELECTED IN THAT FILE:\n```\n{_sel[:4000]}\n```"
-                )
+                _editor_block += f"\n\nTEXT THE USER CURRENTLY HAS SELECTED IN THAT FILE:\n```\n{_sel[:4000]}\n```"
 
             _diags = _editor_ctx.get("diagnostics") or []
             if isinstance(_diags, list) and _diags:
@@ -1508,9 +1537,18 @@ async def chat_with_orion(request: ChatRequest):
                 or getattr(sess_cm, "project_map", "")
                 or active_map
             )
+            from app.services.project_facts import ringkasan_konstitusi_proyek
+
+            _konstitusi_proyek = ringkasan_konstitusi_proyek(proj_path)
+            _blok_konstitusi = (
+                f"\n\nProject rules & active milestone status (follow strictly):\n{_konstitusi_proyek}"
+                if _konstitusi_proyek
+                else ""
+            )
             context_message = {
                 "role": "user",
                 "content": f"Current project structure:\n{current_map}"
+                + _blok_konstitusi
                 + _editor_block
                 + _inbox_block
                 + findings_ledger.blok_konteks(proj_path)
@@ -1577,8 +1615,14 @@ async def clear_chat(request: ClearChatRequest | None = None):
     if context_manager.project_path:
         key = os.path.realpath(context_manager.project_path)
         _project_states.pop(key, None)
-        SessionState.hapus_checkpoint(context_manager.project_path, session_id="default")
-    return {"success": True, "message": "Chat history cleared.", "session_id": "default"}
+        SessionState.hapus_checkpoint(
+            context_manager.project_path, session_id="default"
+        )
+    return {
+        "success": True,
+        "message": "Chat history cleared.",
+        "session_id": "default",
+    }
 
 
 class TerminalRequest(BaseModel):

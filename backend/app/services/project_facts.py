@@ -117,3 +117,72 @@ def blok_persistensi(project_path: str, bahasa: str = "en") -> str:
         "verify it. (This block fires once per open failure thread; the "
         "scan is deterministic — it never guesses.)"
     )
+
+
+_DOKUMEN_KONSTITUSI_UTAMA = ("AGENTS.md", "CLAUDE.md", "IMPLEMENTATION_STATUS.md")
+_DOKUMEN_KONSTITUSI_CADANGAN = ("SECURITY.md", "ARCHITECTURE.md", "Blueprint.md", "BLUEPRINT.md")
+
+
+def _padatkan_markdown(teks: str, batas_karakter: int) -> str:
+    baris_bersih: list[str] = []
+    total = 0
+    kosong_beruntun = 0
+    for mentah in teks.splitlines():
+        s = mentah.rstrip()
+        if not s.strip():
+            kosong_beruntun += 1
+            if kosong_beruntun > 1:
+                continue
+        else:
+            kosong_beruntun = 0
+        if s.lstrip().startswith("<!--"):
+            continue
+        if total + len(s) + 1 > batas_karakter:
+            baris_bersih.append("... [dipadatkan]")
+            break
+        baris_bersih.append(s)
+        total += len(s) + 1
+    return "\n".join(baris_bersih).strip()
+
+
+def ringkasan_konstitusi_proyek(project_path: str, max_chars: int = 2400) -> str:
+    """Baca aturan kerja & status milestone proyek secara deterministik."""
+    akar = os.path.abspath(project_path or ".")
+    if not os.path.isdir(akar):
+        return ""
+
+    kandidat: list[tuple[str, int]] = []
+    punya_aturan_utama = False
+    for nama in _DOKUMEN_KONSTITUSI_UTAMA:
+        jalur = os.path.join(akar, nama)
+        if os.path.isfile(jalur):
+            if nama in ("AGENTS.md", "CLAUDE.md"):
+                punya_aturan_utama = True
+            kandidat.append((nama, 1500 if nama != "IMPLEMENTATION_STATUS.md" else 800))
+
+    if not punya_aturan_utama:
+        for nama in _DOKUMEN_KONSTITUSI_CADANGAN:
+            jalur = os.path.join(akar, nama)
+            if os.path.isfile(jalur):
+                kandidat.append((nama, 700))
+
+    if not kandidat:
+        return ""
+
+    bagian: list[str] = []
+    sisa = max_chars
+    for nama, jatah in kandidat:
+        if sisa <= 120:
+            break
+        try:
+            with open(os.path.join(akar, nama), "r", encoding="utf-8", errors="ignore") as fh:
+                isi = fh.read(32_000)
+        except OSError:
+            continue
+        ringkas = _padatkan_markdown(isi, min(jatah, sisa))
+        if ringkas:
+            blok = f"### {nama}\n{ringkas}"
+            bagian.append(blok)
+            sisa -= len(blok) + 2
+
+    return "\n\n".join(bagian)

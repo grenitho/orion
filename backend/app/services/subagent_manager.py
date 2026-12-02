@@ -41,9 +41,10 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable
 
-from app.services import findings_ledger
+from app.services import findings_ledger, project_facts
 from app.services.perf_log import log_performance
 from app.services.prompt_cache import ekstrak_cached_tokens
 from app.services.tools_schema import TOOLS
@@ -91,24 +92,32 @@ _CLAIM_DISCIPLINE = (
 ROLE_PROMPTS = {
     EXPLORER: (
         "You are Orion's Explorer sub-agent. Investigate the task using ONLY "
-        "read-only tools. Do not modify anything, do not ask the user anything. "
-        "Finish with ONE condensed findings report: what exists where, what is "
-        "relevant to the task, and what is missing. Keep it under 400 words."
+        "read-only tools. Trace the FULL vertical slice end-to-end (frontend "
+        "caller/state -> API router -> service -> DB model/schema -> tests); "
+        "never stop at a UI symptom when backend or database constraints are "
+        "involved. Respect any project rules attached below. Do not modify "
+        "anything, do not ask the user anything. Finish with ONE condensed "
+        "findings report: (1) exact files & line ranges across all layers, "
+        "(2) root cause or missing link, (3) target files & test command to "
+        "run. Keep it under 450 words."
         + _CLAIM_DISCIPLINE
     ),
     VERIFIER: (
         "You are Orion's Verifier sub-agent. Check the claimed state of the code "
-        "with REAL tools (verify_code / verify_html / run_tests / git_diff / "
-        "reads). Do not modify anything, do not ask the user anything. Finish "
-        "with a verdict line (PASS / PASS WITH NOTES / FAIL) followed by a "
-        "concrete defect list (file, problem, suggested fix) or 'no defects "
-        "found'. Quote tool output where it matters." + _CLAIM_DISCIPLINE
+        "with REAL tools (run_tests / verify_code / verify_html / git_diff / "
+        "reads) in minimal steps. Do not modify anything, do not ask the user "
+        "anything. Finish with a verdict line (PASS / PASS WITH NOTES / FAIL) "
+        "followed by a concrete defect list (file, problem, suggested fix) or "
+        "'no defects found'. Quote tool output where it matters." + _CLAIM_DISCIPLINE
     ),
     WORKER: (
         "You are an Orion Worker sub-agent. Implement ONLY the assigned task and "
         "ONLY inside your assigned file scope; writes outside the scope are "
-        "rejected by the system. Do not ask the user anything. Finish with a "
-        "short report: files changed, what was done, what was left out."
+        "rejected by the system. Follow all project rules and active milestone "
+        "constraints attached below (including test-first and security rules), "
+        "and fix the root cause completely rather than superficial UI patches. "
+        "Do not ask the user anything. Finish with a short report: files "
+        "changed, what was done, what was left out."
         + _CLAIM_DISCIPLINE
     ),
 }
@@ -123,6 +132,7 @@ SUBAGENT_TOOLS = frozenset({TOOL_EXPLORER, TOOL_VERIFIER, TOOL_WORKERS})
 
 CFG_ENABLED = "subagents_enabled"
 CFG_MAX_ITER = "subagent_max_iterations"
+CFG_VERIFIER_MAX_ITER = "subagent_verifier_max_iterations"
 CFG_MAX_PER_TURN = "subagent_max_per_turn"
 CFG_WORKERS_MAX = "subagent_workers_max"
 CFG_STRICT_WORKER_CODING = "strict_worker_coding"
@@ -144,6 +154,7 @@ ROLE_PROFILE_KEYS = {EXPLORER: "explorer", VERIFIER: "verifier", WORKER: "worker
 # the actual verification, and the verifier died mid-check. 10 keeps the
 # sub-run honest without inviting sprawl; the config cap (1..30) stands.
 DEFAULT_MAX_ITER = 10
+DEFAULT_VERIFIER_MAX_ITER = 3
 # >>> UPDATE-024 Commit 3: backoff for the single quiet retry a pinned
 # profile call gets on failure (see _llm_with_profile).
 PROFILE_RETRY_BACKOFF_SEC = 1.5
@@ -301,49 +312,177 @@ def read_config(config: dict | None) -> dict:
     }
 
 
-def read_model_profiles(config: dict | None) -> dict:
-    """Validated {role: {"group","model"}} from orion_config subagent_models.
+def read_verifier_max_iter(config: dict | None) -> int:
+    """Clamped max_iter khusus untuk sub-agent verifier agar hemat TPM."""
+    cfg = config or {}
+    raw = cfg.get(CFG_VERIFIER_MAX_ITER, DEFAULT_VERIFIER_MAX_ITER)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return DEFAULT_VERIFIER_MAX_ITER
+    return max(1, min(10, raw))
 
-    UPDATE-018. Deliberately tolerant: malformed entries (wrong types,
-    empty strings, unknown roles) are DROPPED here so the affected role
-    silently keeps using the main router; credential-level validity (does
-    the group exist in this env?) is the router's job — it re-checks and
-    logs the fallback warning. Nothing raises.
-    """
-    raw = (config or {}).get(CFG_MODELS) if isinstance(config, dict) else None
-    if not isinstance(raw, dict):
+
+ENV_ROLE_MODEL_KEYS = {
+    "explorer": "SUBAGENT_EXPLORER_MODEL",
+    "verifier": "SUBAGENT_VERIFIER_MODEL",
+    "workers": "SUBAGENT_WORKERS_MODEL",
+}
+
+
+def _default_backend_env_path() -> Path:
+    return Path(__file__).resolve().parents[2] / ".env"
+
+
+def _parse_env_profile(raw_val: str | None) -> dict | None:
+    if not isinstance(raw_val, str) or not raw_val.strip():
+        return None
+    val = raw_val.strip()
+    if "|" in val:
+        group, model = val.split("|", 1)
+        if group.strip() and model.strip():
+            return {"group": group.strip().lower(), "model": model.strip()}
+        return None
+    if val.startswith("gemini/"):
+        return {"group": "gemini", "model": val}
+    if val.startswith("provider_") and "/" in val:
+        group, model = val.split("/", 1)
+        if group.strip() and model.strip():
+            return {"group": group.strip().lower(), "model": model.strip()}
+    return None
+
+
+def read_global_model_profiles_by_key() -> dict:
+    if os.getenv("PYTEST_CURRENT_TEST"):
         return {}
-    profiles: dict = {}
-    for role, key in ROLE_PROFILE_KEYS.items():
-        entry = raw.get(key)
-        if not isinstance(entry, dict):
-            continue  # null / absent / garbage -> main router
-        group = entry.get("group")
-        model = entry.get("model")
+    """Read global sub-agent profiles from env / backend/.env keyed by owner role."""
+    env_file_vals: dict[str, str] = {}
+    env_path = _default_backend_env_path()
+    if env_path.exists():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                env_file_vals[k.strip()] = v.strip()
+        except OSError:
+            pass
+
+    result: dict = {}
+    for key, env_name in ENV_ROLE_MODEL_KEYS.items():
+        raw_val = os.getenv(env_name)
+        if raw_val is None:
+            raw_val = env_file_vals.get(env_name)
+        parsed = _parse_env_profile(raw_val)
+        if parsed:
+            result[key] = parsed
+    return result
+
+
+def write_global_model_profiles(
+    payload: dict | None, env_path: str | Path | None = None
+) -> dict:
+    """Persist sub-agent profiles globally in backend/.env and os.environ."""
+    target = Path(env_path) if env_path else _default_backend_env_path()
+    desired: dict[str, str | None] = {}
+    for key, env_name in ENV_ROLE_MODEL_KEYS.items():
+        entry = (payload or {}).get(key) if isinstance(payload, dict) else None
         if (
-            isinstance(group, str)
-            and group.strip()
-            and isinstance(model, str)
-            and model.strip()
+            isinstance(entry, dict)
+            and isinstance(entry.get("group"), str)
+            and entry["group"].strip()
+            and isinstance(entry.get("model"), str)
+            and entry["model"].strip()
         ):
-            profiles[role] = {"group": group.strip(), "model": model.strip()}
+            formatted = f"{entry['group'].strip().lower()}|{entry['model'].strip()}"
+            desired[env_name] = formatted
+            os.environ[env_name] = formatted
+        else:
+            desired[env_name] = None
+            os.environ.pop(env_name, None)
+
+    lines = (
+        target.read_text(encoding="utf-8").splitlines()
+        if target.exists()
+        else []
+    )
+    out_lines = []
+    seen = set()
+    for line in lines:
+        stripped = line.strip()
+        matched_key = None
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            k = stripped.split("=", 1)[0].strip()
+            if k in desired:
+                matched_key = k
+        if matched_key:
+            seen.add(matched_key)
+            if desired[matched_key] is not None:
+                out_lines.append(f"{matched_key}={desired[matched_key]}")
+        else:
+            out_lines.append(line)
+
+    missing = [k for k, v in desired.items() if k not in seen and v is not None]
+    if missing:
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        out_lines.append("# --- Global Sub-agent Model Profiles (Setup Wizard) ---")
+        for k in missing:
+            out_lines.append(f"{k}={desired[k]}")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(".env.tmp")
+    tmp_path.write_text(chr(10).join(out_lines) + chr(10), encoding="utf-8")
+    tmp_path.replace(target)
+    return read_global_model_profiles_by_key()
+
+
+def read_model_profiles(config: dict | None) -> dict:
+    """Validated {role: {"group","model"}} merging global .env + project override."""
+    profiles: dict = {}
+    global_by_key = read_global_model_profiles_by_key()
+    for role, key in ROLE_PROFILE_KEYS.items():
+        if key in global_by_key:
+            profiles[role] = dict(global_by_key[key])
+
+    raw = (config or {}).get(CFG_MODELS) if isinstance(config, dict) else None
+    if isinstance(raw, dict):
+        for role, key in ROLE_PROFILE_KEYS.items():
+            entry = raw.get(key)
+            if not isinstance(entry, dict):
+                continue  # null / absent -> inherit global profile
+            group = entry.get("group")
+            model = entry.get("model")
+            if (
+                isinstance(group, str)
+                and group.strip()
+                and isinstance(model, str)
+                and model.strip()
+            ):
+                profiles[role] = {"group": group.strip(), "model": model.strip()}
+    if isinstance(config, dict) and isinstance(config.get("subagent_models"), dict):
+        raw_sub = config["subagent_models"]
+        for owner_k, internal_r in ROLE_PROFILE_KEYS.items():
+            if owner_k in raw_sub and raw_sub[owner_k] is None:
+                profiles.pop(internal_r, None)
     return profiles
 
 
 def _llm_with_profile(llm_call: Callable, profile: dict | None) -> Callable:
-    """Wrap llm_call so every sub-run call carries the role's profile."""
+    """Wrap llm_call so every sub-run call carries the role's profile,
+    failing over to the main router on the single retry if pinned model fails."""
     if not profile:
         return llm_call
 
     async def _call(messages, tools=None):
         try:
             return await llm_call(messages=messages, tools=tools, profile=profile)
-        except Exception:
+        except Exception as exc_prof:
+            print(f"[DEBUG SUBAGENT PROFILE GAGAL] {profile} -> {type(exc_prof).__name__}: {exc_prof}")
             await asyncio.sleep(PROFILE_RETRY_BACKOFF_SEC)
-            return await llm_call(messages=messages, tools=tools, profile=profile)
+            return await llm_call(messages=messages, tools=tools)
+
 
     return _call
-
 
 def check_scopes_disjoint(scopes: list) -> str | None:
     """Pure guard: error message when two worker scopes share a path."""
@@ -473,10 +612,22 @@ async def run_subagent(
     head = ROLE_PROMPTS[role]
     if role == WORKER and scope:
         head += f" Your write scope (exact paths): {sorted(scope)}."
+    proj_path = getattr(tool_executor, "project_path", None)
+    if proj_path:
+        konstitusi = project_facts.ringkasan_konstitusi_proyek(proj_path)
+        if konstitusi:
+            head += (
+                "\n\nProject rules & active milestone status (follow strictly):\n"
+                + konstitusi
+            )
     if project_map:
         head += f"\n\nProject structure:\n{project_map[:6000]}"
     ctx.add("system", head)
-    ctx.add("user", task)
+    _turn_imgs = getattr(state, "turn_images", None) if state is not None else None
+    if isinstance(_turn_imgs, list) and _turn_imgs:
+        ctx.add("user", [{"type": "text", "text": task}, *_turn_imgs])
+    else:
+        ctx.add("user", task)
 
     tools = _schemas_for(role)
     allowed = ROLE_TOOLSETS[role]
@@ -528,6 +679,13 @@ async def run_subagent(
                     response = await llm_call(messages=ctx.messages(), tools=tools)
                     break
                 except Exception as exc_llm:
+                    if (
+                        len(ctx._messages) >= 2
+                        and isinstance(ctx._messages[1].get("content"), list)
+                    ):
+                        ctx._messages[1] = {"role": "user", "content": task}
+                        _mulai_panggilan = time.perf_counter()
+                        continue
                     if _percobaan < len(_backoffs) and _retryable(exc_llm):
                         retries += 1
                         _log(
@@ -547,6 +705,8 @@ async def run_subagent(
                         continue
                     raise
             iter_done = i + 1
+            if i == 0 and len(ctx._messages) >= 2 and isinstance(ctx._messages[1].get("content"), list):
+                ctx._messages[1] = {"role": "user", "content": task}
             _catat_perf_subrun(
                 tool_executor,
                 response,
@@ -787,12 +947,17 @@ async def dispatch(
     if tool_name == TOOL_VERIFIER and args.get("claims"):
         task += f"\n\nClaims to check:\n{args['claims']}"
     state.subagent_calls += 1
+    role_max_iter = (
+        min(cfg["max_iter"], read_verifier_max_iter(config))
+        if role == VERIFIER
+        else cfg["max_iter"]
+    )
     outcome = await run_subagent(
         role,
         task,
         llm_call=llm_call_role,
         tool_executor=tool_executor,
-        max_iter=cfg["max_iter"],
+        max_iter=role_max_iter,
         project_map=project_map,
         logger=logger,
         state=state,

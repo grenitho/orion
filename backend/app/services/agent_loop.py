@@ -194,7 +194,9 @@ from app.services.agent_disclosures import (  # noqa: E402, F401
     _kalimat_referensi_ada,
     _perlu_nudge_gaya,
     _perlu_nudge_referensi,
+    _perlu_tantang_inspeksi_kode,
     _perlu_tantang_klaim_implementasi,
+    _perlu_tantang_klaim_tool_palsu,
     _perlu_tantang_klaim_visual,
     _perlu_tantang_nihil_mutasi,
     _perlu_tantang_perintah_tool,
@@ -382,11 +384,21 @@ def _rakit_api_messages(
     if idx_user_terakhir < 0:
         return [{"role": "system", "content": system_prompt}, context_message] + history
 
+    last_user_msg = dict(history[idx_user_terakhir])
+    raw_content = last_user_msg.get("content")
+    if isinstance(raw_content, str) and not raw_content.lstrip().startswith(
+        ("[SYSTEM", "[SISTEM")
+    ):
+        last_user_msg["content"] = (
+            "[PESAN PENGGUNA TERBARU — FOKUS JAWAB INI SAJA, JANGAN ULANG LAPORAN TURN SEBELUMNYA]:\n"
+            + raw_content
+        )
+
     return (
         [{"role": "system", "content": system_prompt}]
         + history[:idx_user_terakhir]
-        + [context_message]
-        + history[idx_user_terakhir:]
+        + [context_message, last_user_msg]
+        + history[idx_user_terakhir + 1 :]
     )
 
 
@@ -547,16 +559,21 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
             deps.context_message["content"] = str(
                 deps.context_message.get("content", "")
             ) + (
-                "\n[STRICT WORKER CODING MODE]: Direct `write_file` and `edit_file` "
-                "calls by the main agent are BLOCKED in this project. Use the main "
-                "agent (or `delegate_explorer`) ONLY for reading files, inspecting "
-                "references, searching code, running terminal/verification checks, "
-                "and planning. For EVERY code creation or edit — even a 1-line fix "
-                "— delegate to `delegate_workers` with exact `files` scopes and "
-                "complete, self-contained instructions (exact paths, design tokens, "
-                "and required changes) so the worker can execute without extra discovery."
+                "\n[STRICT WORKER CODING MODE] (MAIN ORCHESTRATOR): You are the MAIN ORCHESTRATOR. "
+                "Your direct responsibilities are: (1) planning & task routing, (2) non-coding "
+                "tasks & general Q&A, (3) running terminal/build/test commands (`run_terminal`, "
+                "`run_tests`, `verify_code`), and (4) calling MCP tools. "
+                "Direct `write_file` and `edit_file` calls by the main agent are BLOCKED.\n"
+                "- **Codebase Discovery (`delegate_explorer`)**: NEVER burn iterations running "
+                "dozens of `search_code` / `read_file` loops yourself. After at most 1-3 targeted "
+                "lookups, delegate multi-file tracing, endpoint/UI mapping, and root-cause discovery "
+                "to `delegate_explorer`.\n"
+                "- **Code Writing & Edits (`delegate_workers`)**: Delegate EVERY file creation or "
+                "edit — even a 1-line fix — to `delegate_workers` with exact `files` scopes and "
+                "complete, self-contained instructions.\n"
+                "- **Post-Edit Verification (`delegate_verifier`)**: Delegate independent code, "
+                "test, or UI verification after edits to `delegate_verifier`."
             )
-
         state.todo_ids_awal_turn = {
             str(t.get("id")) for t in state.sisa_todo(deps.todo_manager)
         }
@@ -582,6 +599,12 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
         state.tantang_stagnasi = 0
         state.gaya_bukti_turn = []
         state.nudge_ledger = 0
+        state.bukti_todo = {}
+        state.baca_kode_turn_ini = 0
+        state.tool_dipanggil_turn_ini = set()
+        state.tantang_tool_palsu = 0
+        state.tantang_inspeksi_kode = 0
+        state.teks_stream_turn_ini = []
 
         # Derive explicit tool orders and zero-mutation hard blocks from
         # `_teks_murni`, which already strips attachments and resolves
@@ -613,7 +636,15 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
             # Circuit breaker: 12+ no-mutation iterations AND 3+ consecutive
             # failed writes = thrash, not work. Emit a clear closing message so
             # the user never sees an empty response bubble.
-            if loop_guards.stagnasi_penuh(state):
+            if (
+                loop_guards.stagnasi_penuh(state)
+                or (
+                    getattr(state, "nir_mutasi_beruntun", 0) >= 18
+                    and getattr(state, "baca_kode_turn_ini", 0) >= 14
+                    and not state.files_changed_this_turn
+                )
+                or getattr(state, "nir_mutasi_beruntun", 0) >= 15
+            ):
                 state.catat_debt_verifikasi(
                     "stall",
                     state.permintaan_turn_ini or state.perintah_tool_eksplisit,
@@ -741,6 +772,13 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
             )
 
             if _ == 0 and state.pending_image:
+                _imgs = [
+                    p
+                    for p in state.pending_image
+                    if isinstance(p, dict) and p.get("type") == "image_url"
+                ]
+                if _imgs:
+                    state.turn_images = _imgs
                 for _i in range(len(api_messages) - 1, -1, -1):
                     if api_messages[_i].get("role") == "user":
                         api_messages[_i] = {
@@ -751,6 +789,19 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                 state.pending_image = None
                 if deps.lampiran_desc:
                     yield deps.kirim_status(f"📎 {deps.lampiran_desc}")
+            elif _ > 0 and getattr(state, "turn_images", None):
+                for _i in range(len(api_messages) - 1, -1, -1):
+                    if api_messages[_i].get("role") == "user" and isinstance(
+                        api_messages[_i].get("content"), str
+                    ):
+                        api_messages[_i] = {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": api_messages[_i]["content"]},
+                                *state.turn_images,
+                            ],
+                        }
+                        break
 
             if _ == 0 and deps.inbox_desc:
                 yield deps.kirim_status(f"📥 {deps.inbox_desc}")
@@ -978,14 +1029,57 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                     merged_messages.append(clean_msg)
 
             clean_api_messages = merged_messages
+            _active_tools_for_llm = list(tools_for_llm or [])
+            _punya_subagent = any(
+                isinstance(t, dict)
+                and (t.get("function") or {}).get("name")
+                in ("delegate_explorer", "delegate_workers")
+                for t in _active_tools_for_llm
+            )
+            _batas_baca_ork = 3 if getattr(state, "subagent_calls", 0) == 0 else 8
+            if (
+                _punya_subagent
+                and state.baca_kode_turn_ini >= _batas_baca_ork
+                and not state.files_changed_this_turn
+            ):
+                _TOOLS_BACA_LANGSUNG = {
+                    "read_file",
+                    "read_file_range",
+                    "search_code",
+                    "list_files",
+                    "semantic_search",
+                    "get_code_outline",
+                    "find_references",
+                }
+                _filtered_tools = [
+                    t
+                    for t in _active_tools_for_llm
+                    if (t.get("function") or {}).get("name") not in _TOOLS_BACA_LANGSUNG
+                ]
+                if len(_filtered_tools) < len(_active_tools_for_llm):
+                    _active_tools_for_llm = _filtered_tools
+                    clean_api_messages = list(clean_api_messages) + [
+                        {
+                            "role": "user",
+                            "content": (
+                                "[ORCHESTRATOR STEERING]: Direct file read/search tools are now "
+                                "locked because you reached the orchestrator read budget (3 calls). "
+                                "Act as orchestrator now: call `delegate_explorer` for deeper code "
+                                "discovery, call `delegate_workers` to edit/create files, call "
+                                "`delegate_verifier` to verify, or give your final answer."
+                            ),
+                        }
+                    ]
 
             print(f"[DEBUG] Number of messages to send: {len(clean_api_messages)}")
-            print(f"[DEBUG] Number of tools to send: {len(tools_for_llm)}")
+            print(f"[DEBUG] Number of tools to send: {len(_active_tools_for_llm)}")
 
             try:
                 _loop_waktu = asyncio.get_running_loop()
                 _tugas_llm = asyncio.create_task(
-                    deps.llm_call(messages=clean_api_messages, tools=tools_for_llm)
+                    deps.llm_call(
+                        messages=clean_api_messages, tools=_active_tools_for_llm
+                    )
                 )
                 _mulai = _loop_waktu.time()
                 try:
@@ -1106,8 +1200,19 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                 yield deps.kirim_status("Processing tool...")
 
                 if msg.content:
-                    cleaned = fix_over_escaped_text(strip_thinking_blocks(msg.content))
-                    if cleaned and stream_utils.catatan_untuk_user(cleaned):
+                    cleaned = stream_utils.buang_drafting_internal(
+                        fix_over_escaped_text(strip_thinking_blocks(msg.content))
+                    )
+                    if (
+                        cleaned
+                        and len(cleaned) <= 240
+                        and "\n\n" not in cleaned
+                        and "---" not in cleaned
+                        and not cleaned.lstrip().startswith("#")
+                        and stream_utils.catatan_untuk_user(cleaned)
+                        and cleaned not in state.teks_stream_turn_ini
+                    ):
+                        state.teks_stream_turn_ini.append(cleaned)
                         yield sse.ev("token", text=cleaned + chr(10) + chr(10))
 
                 reasoning_content = getattr(msg, "reasoning_content", None)
@@ -1126,6 +1231,21 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                     func_name = tc.function.name
                     args_str = tc.function.arguments
                     tc_id = tc.id or f"call_{uuid.uuid4().hex[:10]}"
+                    state.tool_dipanggil_turn_ini.add(str(func_name))
+                    if func_name in (
+                        "read_file",
+                        "read_file_range",
+                        "search_code",
+                        "list_files",
+                        "git_diff",
+                        "git_status",
+                        "semantic_search",
+                        "verify_code",
+                        "verify_html",
+                        "run_tests",
+                        "run_terminal",
+                    ) or subagent_manager.is_subagent_tool(func_name):
+                        state.baca_kode_turn_ini += 1
 
                     if not args_str or not args_str.strip():
                         args_str = "{}"
@@ -1408,6 +1528,21 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             ):
                                 yield _ka
                             result = _hasil_dispatch[0]
+                            if isinstance(result, str) and result.startswith(
+                                (
+                                    subagent_manager.PREFIX_ERROR,
+                                    subagent_manager.PREFIX_PARTIAL,
+                                )
+                            ):
+                                _fokus_turn = str(
+                                    getattr(state, "permintaan_turn_ini", "") or ""
+                                ).strip()[:240]
+                                result += (
+                                    "\n[ORCHESTRATOR RE-ANCHOR]: The sub-agent did not finish cleanly. "
+                                    f"Stay strictly focused on the CURRENT user request: {_fokus_turn!r}. "
+                                    "Do NOT repeat answers from earlier turns. Inspect the target file directly or "
+                                    "delegate the code fix immediately to `delegate_workers` with exact `files` scope."
+                                )
                             yield deps.kirim_status(
                                 f"🤖 Sub-agent {_sa_role} finished."
                             )
@@ -1424,6 +1559,38 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             )
                             yield deps.kirim_status(
                                 f"🤖 Redirecting {func_name} to worker sub-agent..."
+                            )
+
+                        elif (
+                            func_name
+                            in (
+                                "read_file",
+                                "read_file_range",
+                                "search_code",
+                                "list_files",
+                                "semantic_search",
+                                "get_code_outline",
+                                "find_references",
+                            )
+                            and ".orion/attachments/"
+                            not in str(func_args.get("file_path", "")).replace("\\", "/")
+                            and any(
+                                isinstance(t, dict)
+                                and (t.get("function") or {}).get("name")
+                                in ("delegate_explorer", "delegate_workers")
+                                for t in (tools_for_llm or [])
+                            )
+                            and state.baca_kode_turn_ini
+                            > (3 if getattr(state, "subagent_calls", 0) == 0 else 8)
+                        ):
+                            result = (
+                                f"🚫 [ORCHESTRATOR READ LOCK] `{func_name}` is blocked because you exceeded "
+                                "the orchestrator direct-read quota this turn. Do NOT call read/search tools again. "
+                                "If edits are still needed, call `delegate_workers`; if changes are already applied, "
+                                "call `delegate_verifier` (once) or `update_todo` and write your final answer now."
+                            )
+                            yield deps.kirim_status(
+                                f"🛑 Blocked redundant {func_name} (read quota reached)"
                             )
 
                         elif func_name == "read_file":
@@ -2101,6 +2268,7 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                     )
                     continue
 
+
                 if keputusan in (
                     loop_guards.Keputusan.CHECKPOINT,
                     loop_guards.Keputusan.JAWAB_NORMAL,
@@ -2269,6 +2437,76 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                     )
                     continue
 
+                _tool_palsu = (
+                    _perlu_tantang_klaim_tool_palsu(state, clean_content)
+                    if keputusan
+                    in (
+                        loop_guards.Keputusan.CHECKPOINT,
+                        loop_guards.Keputusan.JAWAB_NORMAL,
+                        loop_guards.Keputusan.TANTANG_KLAIM,
+                    )
+                    else ""
+                )
+                if _tool_palsu:
+                    state.tantang_tool_palsu += 1
+                    deps.context_manager.add_message(
+                        "assistant", clean_content, reasoning_content=reasoning_content
+                    )
+                    deps.context_manager.add_message(
+                        "user",
+                        _L(
+                            state,
+                            f"[SYSTEM - PHANTOM TOOL CLAIM]: your reply cites `{_tool_palsu}`, "
+                            "but that tool was NEVER called on this turn. Do NOT invent tool "
+                            f"results. Call `{_tool_palsu}` or inspect the files directly now, "
+                            "or rewrite your answer without claiming that tool ran.",
+                            f"[SISTEM - KLAIM TOOL PALSU]: jawaban Anda menyebut hasil `{_tool_palsu}`, "
+                            "padahal tool tersebut TIDAK pernah dipanggil pada turn ini. Jangan "
+                            f"mengarang hasil tool. Panggil `{_tool_palsu}` atau periksa file "
+                            "langsung sekarang, atau tulis ulang jawaban tanpa klaim tersebut.",
+                        ),
+                    )
+                    yield deps.kirim_status(
+                        _L(
+                            state,
+                            f"🔍 Tool `{_tool_palsu}` was never run this turn - verifying...",
+                            f"🔍 Tool `{_tool_palsu}` belum dijalankan turn ini - memverifikasi...",
+                        )
+                    )
+                    continue
+                if keputusan in (
+                    loop_guards.Keputusan.CHECKPOINT,
+                    loop_guards.Keputusan.JAWAB_NORMAL,
+                    loop_guards.Keputusan.TANTANG_KLAIM,
+                ) and _perlu_tantang_inspeksi_kode(state, clean_content):
+                    state.tantang_inspeksi_kode += 1
+                    deps.context_manager.add_message(
+                        "assistant", clean_content, reasoning_content=reasoning_content
+                    )
+                    deps.context_manager.add_message(
+                        "user",
+                        _L(
+                            state,
+                            "[SYSTEM - CODE INSPECTION REQUIRED]: the user asked you to check/inspect "
+                            f'the codebase ("{(state.permintaan_turn_ini or "")[:240]}"), '
+                            "but you called ZERO code-reading or search tools on this turn. Do NOT "
+                            "repeat previous chat summaries as proof. Call `search_code` or "
+                            "`read_file_range` right now to inspect the actual files on disk.",
+                            "[SISTEM - WAJIB PERIKSA KODE]: user meminta Anda memeriksa kode/fitur "
+                            f'("{ (state.permintaan_turn_ini or "")[:240] }"), '
+                            "tetapi Anda belum memanggil satu pun tool pembaca/pencari kode pada turn "
+                            "ini. Jangan mengulang ringkasan chat sebelumnya sebagai bukti. Panggil "
+                            "`search_code` atau `read_file_range` sekarang untuk memeriksa file di disk.",
+                        ),
+                    )
+                    yield deps.kirim_status(
+                        _L(
+                            state,
+                            "🔎 Inspection requested with 0 files read - checking code on disk...",
+                            "🔎 Permintaan cek diterima dengan 0 file dibaca - memeriksa kode di disk...",
+                        )
+                    )
+                    continue
                 if keputusan == loop_guards.Keputusan.TANTANG_STAGNASI:
                     state.tantang_stagnasi += 1
                     state.catat_debt_verifikasi("stagnasi", state.permintaan_turn_ini)
@@ -2541,9 +2779,12 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                         )
 
                         _teks_tutup = stream_utils.tambah_ledger_gaya(
-                            stream_utils.bersih_closing(
-                                strip_thinking_blocks(content),
-                                len(state.files_changed_this_turn),
+                            stream_utils.buang_duplikat_awal(
+                                stream_utils.bersih_closing(
+                                    strip_thinking_blocks(content),
+                                    len(state.files_changed_this_turn),
+                                ),
+                                state.teks_stream_turn_ini,
                             ),
                             state.gaya_bukti_turn,
                         )
@@ -2729,9 +2970,12 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                         continue
                     case loop_guards.Keputusan.JAWAB_NORMAL:
                         _teks_jawab = stream_utils.tambah_ledger_gaya(
-                            stream_utils.bersih_closing(
-                                strip_thinking_blocks(content),
-                                len(state.files_changed_this_turn),
+                            stream_utils.buang_duplikat_awal(
+                                stream_utils.bersih_closing(
+                                    strip_thinking_blocks(content),
+                                    len(state.files_changed_this_turn),
+                                ),
+                                state.teks_stream_turn_ini,
                             ),
                             state.gaya_bukti_turn,
                         )

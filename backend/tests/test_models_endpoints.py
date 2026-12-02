@@ -80,6 +80,8 @@ def test_semua_route_models_butuh_token(client):
 
 
 def test_options_bentuk_dan_privasi_env(client, monkeypatch):
+    for k in ("FALLBACK_API_KEY", "FALLBACK_MODELS", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_MODELS"):
+        monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("GEMINI_API_KEY_1", "AIza-rahasia")
     monkeypatch.setenv("DEFAULT_MODEL", "gemini/gemini-3.5-flash")
     monkeypatch.setenv("PROVIDER_1_NAME", "MockLLM")
@@ -93,7 +95,16 @@ def test_options_bentuk_dan_privasi_env(client, monkeypatch):
     assert body["roles"] == ["explorer", "verifier", "workers"]
     groups = {g["group"]: g for g in body["groups"]}
     assert set(groups) == {"gemini", "provider_1"}
-    assert groups["gemini"]["models"] == ["gemini/gemini-3.5-flash"]
+    assert groups["gemini"]["models"] == [
+        "gemini/gemini-3.5-flash",
+        "gemini/gemini-3.5-flash-lite",
+        "gemini/gemini-3.6-flash",
+        "gemini/gemini-3.8-flash",
+        "gemini/gemini-4-hydrogen",
+        "gemini/gemma-4-31b-it",
+        "gemini/gemma-4-26b-a4b-it",
+        "gemini/gemma-4-26b-it",
+    ]
     assert groups["provider_1"]["models"] == ["openai/mock-model"]
     assert body["subagent_models"] == {}  # no project set -> nothing saved
 

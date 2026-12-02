@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 
 from app import logging_setup
 from app.services import guard_rules, project_facts, subagent_manager
@@ -25,27 +26,60 @@ def _L(state, en: str, idn: str) -> str:
     return idn if getattr(state, "bahasa_turn", "") == "id" else en
 
 
+_POLA_BARIS_VISUAL = re.compile(
+    r"(className\s*=|\bclass\s*=|\bstyle\s*=|\bsx\s*=|\bcss\s*=|"
+    r"#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|"
+    r"\b(?:bg|text|border|ring|shadow|rounded|font|p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|gap|w|h|min-w|max-w|flex|grid)-[a-z0-9-]+|"
+    r"<(?:div|span|button|input|form|table|thead|tbody|tr|td|th|header|nav|aside|main|section|dialog|svg|img|h[1-6]|p|label)\b)",
+    re.I,
+)
+
+
+def _diff_menyentuh_visual(project_path: str, paths_ui: list[str]) -> bool:
+    """True bila diff menyentuh stylesheet atau properti/markup visual."""
+    if any(p.lower().endswith((".css", ".scss", ".sass", ".less", ".html")) for p in paths_ui):
+        return True
+    akar = os.path.abspath(project_path or ".")
+    if not os.path.isdir(os.path.join(akar, ".git")):
+        return True
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "-U0", "--", *paths_ui],
+            cwd=akar,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return True
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return True
+    baris_ubah = [
+        ln[1:]
+        for ln in proc.stdout.splitlines()
+        if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
+    ]
+    if not baris_ubah:
+        return True
+    return any(_POLA_BARIS_VISUAL.search(ln) for ln in baris_ubah)
+
+
 def _ui_berubah_dan_referensi(state, project_path) -> list:
-    """UPDATE-025 commit 17: the shared PREMISE of the reference topic —
-    UI files changed this turn AND saved reference attachments exist —
-    WITHOUT the unread condition (commit 11's _referensi_belum_dibaca
-    adds it). The computed-style tooth needs the premise even when the
-    references WERE read: reading the handoff is not the same as
-    looking at the rendered result. Returns the reference names
-    (empty list = premise false).
-    """
+    """Premis referensi UI: file UI berubah secara visual + lampiran referensi ada."""
     if not getattr(state, "files_changed_this_turn", None):
         return []
     _UI = (".jsx", ".tsx", ".vue", ".css", ".scss", ".html")
 
-    def _ada_ui(entri) -> bool:
-        # ledger entries read "- `src/App.vue` (write_file)" — take the
-        # backticked path, fall back to the raw string.
-        _m = re.findall(r"`([^`]+)`", str(entri))
-        _p = _m[0] if _m else str(entri)
-        return _p.lower().endswith(_UI)
+    paths_ui: list[str] = []
+    for f in state.files_changed_this_turn:
+        _m = re.findall(r"`([^`]+)`", str(f))
+        _p = _m[0] if _m else str(f)
+        if _p.lower().endswith(_UI):
+            paths_ui.append(_p)
 
-    if not any(_ada_ui(f) for f in state.files_changed_this_turn):
+    if not paths_ui:
+        return []
+    if not _diff_menyentuh_visual(project_path, paths_ui):
         return []
     dirr = os.path.join(project_path or ".", ".orion", "attachments")
     try:
@@ -444,7 +478,8 @@ def _blok_todo_nol_bukti(state) -> str:
     CHECKPOINT ending ONLY - the 2026-11-01 transcript closed on
     JAWAB_NORMAL and the owner saw nothing. One emitter, BOTH endings,
     per the standing house rule."""
-    _nol_bukti = [tid for tid, ev in state.bukti_todo.items() if not any(ev)]
+    bukti = getattr(state, "bukti_todo", None) or {}
+    _nol_bukti = [tid for tid, ev in bukti.items() if not any(ev)]
     if not _nol_bukti:
         return ""
     _daftar_nol = "\n".join(f"- ⚠️ `[{tid}]`" for tid in _nol_bukti)
@@ -459,6 +494,162 @@ def _blok_todo_nol_bukti(state) -> str:
         "these items manually before trusting this report."
     )
 
+
+_RE_KLAIM_TOOL_VERIFIKASI = re.compile(
+    r"\b(verify_code|verify_html|run_tests|pytest|git_diff)\b",
+    re.IGNORECASE,
+)
+_RE_HASIL_TOOL_POSITIF = re.compile(
+    r"\b(ok|passed|sukses|berhasil|lolos|tanpa error|no error|clean|bersih)\b",
+    re.IGNORECASE,
+)
+_RE_PERINTAH_INSPEKSI_KODE = re.compile(
+    r"(?:"
+    r"\b(?:cek|periksa|audit|tinjau|review)\b.{0,45}\b(?:frontend|backend|kode|code|file|fitur|modul|module|komponen|component|router|endpoint|ui|halaman|page|kas|akuntansi|akutansi|pembukuan|database|api|app)\b|"
+    r"\b(?:cek\s+lagi|coba\s+(?:anda\s+)?cek|periksa\s+(?:lagi|kembali|ulang)|check\s+again|re-?check)\b|"
+    r"\b(?:sudah\s+(?:lengkap|ada|terpasang|jadi|selesai)\s+(?:belum|atau\s+belum)|apakah\s+(?:sudah\s+)?ada\s+fitur)\b"
+    r")",
+    re.IGNORECASE,
+)
+_RE_LAPORAN_BUG_KODE = re.compile(
+    r"(?:"
+    r"\b(?:404|400|401|403|405|422|500|502|503)\b.{0,35}\b(?:not\s+found|error|bad\s+request|unprocessable|internal\s+server|method\s+not\s+allowed|failed)\b|"
+    r"\b(?:not\s+found|traceback|exception|syntaxerror|typeerror|referenceerror|cannot\s+read|undefined\s+is\s+not|failed\s+to\s+fetch)\b|"
+    r"\b(?:tidak\s+(?:bisa|mau|dapat)\s+(?:menambah\w*|memasukkan|menyimpan|simpan|hapus|menghapus|edit|mengedit|membuka|buka|memuat|load|klik|jalan)|"
+    r"gagal\s+(?:menambah\w*|memasukkan|menyimpan|simpan|hapus|menghapus|edit|mengedit|memuat|load|fetch|submit))\b"
+    r")",
+    re.IGNORECASE,
+)
+_RE_PERTANYAAN_PANDUAN = re.compile(
+    r"(?:\b(?:panduan|cara\s+(?:menjalankan|cek|buka|tes)|how\s+to\s+(?:run|check|test)|tutorial)\b)",
+    re.IGNORECASE,
+)
+
+
+def _perlu_tantang_klaim_tool_palsu(state, konten: str) -> str:
+    """Deteksi klaim hasil verify_code / verify_html / run_tests / git_diff
+    padahal tool tersebut tidak pernah dipanggil pada turn ini."""
+    if getattr(state, "tantang_tool_palsu", 0) >= 1:
+        return ""
+    if getattr(state, "subagent_calls", 0) > 0:
+        return ""
+    teks = _THINKING_RE.sub("", konten or "")
+    if not teks or not _RE_HASIL_TOOL_POSITIF.search(teks):
+        return ""
+    dipanggil = getattr(state, "tool_dipanggil_turn_ini", None) or set()
+    for match in _RE_KLAIM_TOOL_VERIFIKASI.finditer(teks):
+        nama = match.group(1).lower()
+        if nama == "pytest" and "run_tests" in dipanggil:
+            continue
+        if nama not in dipanggil:
+            return nama
+    return ""
+
+
+_STOPWORDS_GEMA = frozenset({
+    "yang", "dan", "untuk", "dengan", "tidak", "sudah", "belum", "saya", "kita",
+    "anda", "kamu", "tolong", "apa", "apakah", "bagaimana", "gimana", "ini", "itu",
+    "ada", "bisa", "mau", "jadi", "karena", "saat", "akan", "atau", "juga", "masih",
+    "pada", "dari", "oleh", "lalu", "agar", "dalam", "sebagai", "lebih", "semua",
+    "berikut", "adalah", "cara", "orion", "coba", "mohon", "dong", "aja", "saja",
+    "the", "and", "for", "with", "this", "that", "from", "into", "have", "has",
+    "are", "was", "were", "can", "will", "would", "should", "how", "what", "when",
+})
+
+
+def _kata_bermakna(teks: str) -> set[str]:
+    tokens = re.findall(r"[a-z0-9_]{4,}", (teks or "").lower())
+    return {t for t in tokens if t not in _STOPWORDS_GEMA}
+
+
+def _perlu_tantang_gema_jawaban(state, history: list, konten: str) -> bool:
+    """Deteksi saat model mengulang jawaban asisten turn sebelumnya (mis. panduan
+    menjalankan server/frontend) padahal user mengajukan pertanyaan topik baru."""
+    if getattr(state, "tantang_gema_jawaban", 0) >= 1:
+        return False
+    if getattr(state, "baca_kode_turn_ini", 0) > 0:
+        return False
+    if getattr(state, "files_changed_this_turn", None):
+        return False
+    permintaan = (getattr(state, "permintaan_turn_ini", "") or "").strip()
+    if not permintaan or guard_rules.adalah_kata_lanjut(permintaan):
+        return False
+    if not history:
+        return False
+
+    idx_user_terakhir = -1
+    for i in range(len(history) - 1, -1, -1):
+        m = history[i]
+        if isinstance(m, dict) and m.get("role") == "user":
+            c = str(m.get("content", "")).strip()
+            if c and not c.startswith(("[SYSTEM", "[SISTEM", "[SUMMARY")):
+                idx_user_terakhir = i
+                break
+    if idx_user_terakhir <= 0:
+        return False
+
+    prior_history = history[:idx_user_terakhir]
+    kata_tanya_baru = _kata_bermakna(permintaan)
+    if len(kata_tanya_baru) < 2:
+        return False
+
+    kata_user_lama: set[str] = set()
+    for m in reversed(prior_history):
+        t_u = _teks_user(m)
+        if t_u and not guard_rules.adalah_kata_lanjut(t_u):
+            kata_user_lama |= _kata_bermakna(t_u)
+            break
+
+    topik_baru = kata_tanya_baru - kata_user_lama
+    if len(topik_baru) < 2:
+        return False
+
+    kata_jawab = _kata_bermakna(_THINKING_RE.sub("", konten or ""))
+    if len(kata_jawab) < 8:
+        return False
+
+    cakupan_topik_baru = len(topik_baru & kata_jawab) / len(topik_baru)
+    if cakupan_topik_baru >= 0.35:
+        return False
+
+    asisten_lama = [
+        str(m.get("content", ""))
+        for m in prior_history
+        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("content")
+    ][-2:]
+    kata_prev_gabungan: set[str] = set()
+    for prev_ans in asisten_lama:
+        kata_prev_gabungan |= _kata_bermakna(_THINKING_RE.sub("", prev_ans))
+    if len(kata_prev_gabungan) < 8:
+        return False
+
+    rasio_ulang = len(kata_jawab & kata_prev_gabungan) / len(kata_jawab)
+    return rasio_ulang >= 0.42
+
+
+def _perlu_tantang_inspeksi_kode(state, konten: str) -> bool:
+    """Deteksi saat user meminta cek/audit kode atau melaporkan bug/404 pada
+    fitur proyek, tetapi model menutup jawaban dengan 0 tool inspeksi kode."""
+    if getattr(state, "tantang_inspeksi_kode", 0) >= 1:
+        return False
+    if getattr(state, "baca_kode_turn_ini", 0) > 0:
+        return False
+    if getattr(state, "subagent_calls", 0) > 0:
+        return False
+    if getattr(state, "files_changed_this_turn", None):
+        return False
+    if getattr(state, "lampiran_blok", ""):
+        return False
+    if guard_rules.ada_penolakan_jujur(konten):
+        return False
+    permintaan = (getattr(state, "permintaan_turn_ini", "") or "").strip()
+    if not permintaan or _RE_PERTANYAAN_PANDUAN.search(permintaan):
+        return False
+    if _RE_LAPORAN_BUG_KODE.search(permintaan):
+        return True
+    if guard_rules.kalimat_perintah_kerja(permintaan):
+        return False
+    return bool(_RE_PERINTAH_INSPEKSI_KODE.search(permintaan))
 
 def _perlu_tantang_klaim_visual(state, deps, konten) -> bool:
     """UPDATE-025 commit 19 (field report 2026-10-31, InvoiceFlow dark

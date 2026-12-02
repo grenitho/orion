@@ -62,7 +62,7 @@ GEMINI_API_KEYS = _scan_gemini_keys()
 
 print(f"[LLM_ROUTER] Detected {len(GEMINI_API_KEYS)} Gemini API keys from .env.")
 
-PRIMARY_MODEL = os.getenv("DEFAULT_MODEL", "gemini/gemini-3.5-flash")
+PRIMARY_MODEL = os.getenv("DEFAULT_MODEL", "gemini/gemini-3.5-flash-lite")
 
 # ==========================================
 # 2. FIRST-CLASS PROVIDERS: PROVIDER_<N>_* (UPDATE-011)
@@ -220,7 +220,7 @@ def build_execution_queue() -> list:
 
     # --- TIER 1: GEMINI (N API KEYS - SHUFFLED FOR LOAD BALANCING) ---
     gemini_temperature = float(os.getenv("GEMINI_TEMPERATURE", "1.0"))
-    primary_model = os.getenv("DEFAULT_MODEL", "gemini/gemini-3.5-flash")
+    primary_model = os.getenv("DEFAULT_MODEL", "gemini/gemini-3.5-flash-lite")
     gemini_keys = _scan_gemini_keys()
     gemini_disabled = os.getenv("GEMINI_DISABLED", "").strip().lower() in (
         "1",
@@ -473,14 +473,34 @@ def model_options() -> list:
     only key NAMES/counts may surface, exactly like /mcp/status).
     """
     options = []
-    primary_model = os.getenv("DEFAULT_MODEL", "gemini/gemini-3.5-flash")
+    primary_model = os.getenv("DEFAULT_MODEL", "gemini/gemini-3.5-flash-lite")
     gemini_keys = _scan_gemini_keys()
-    if gemini_keys and primary_model:
+    if gemini_keys:
+        gemini_catalog = [
+            primary_model,
+            "gemini/gemini-3.5-flash-lite",
+            "gemini/gemini-3.6-flash",
+            "gemini/gemini-3.8-flash",
+            "gemini/gemini-4-hydrogen",
+            "gemini/gemma-4-31b-it",
+            "gemini/gemma-4-26b-a4b-it",
+            "gemini/gemma-4-26b-it",
+        ]
+        for extra in os.getenv("GEMINI_EXTRA_MODELS", "").split(","):
+            extra_clean = extra.strip()
+            if extra_clean:
+                gemini_catalog.append(
+                    extra_clean if "/" in extra_clean else f"gemini/{extra_clean}"
+                )
+        dedup_gemini = []
+        for m in gemini_catalog:
+            if m and m not in dedup_gemini:
+                dedup_gemini.append(m)
         options.append(
             {
                 "group": "gemini",
-                "label": f"Gemini ({len(gemini_keys)} key(s), Primary)",
-                "models": [primary_model],
+                "label": f"Gemini / Google AI Studio ({len(gemini_keys)} key(s))",
+                "models": dedup_gemini,
             }
         )
     for entry in _scan_provider_entries():
@@ -503,6 +523,41 @@ def model_options() -> list:
             }
         )
     return options
+
+
+def _siapkan_pesan_gemma(messages: list[dict]) -> list[dict]:
+    """Gabungkan pesan system ke pesan user pertama (teks atau multimodal list)
+    agar Gemma-4 di Google AI Studio sukses pada percobaan pertama."""
+    sys_parts = [
+        str(m.get("content") or "")
+        for m in messages
+        if m.get("role") == "system" and m.get("content")
+    ]
+    non_sys = [dict(m) for m in messages if m.get("role") != "system"]
+    if not sys_parts or not non_sys:
+        return non_sys or [dict(m) for m in messages]
+    prefix = "[INSTRUCTIONS]\n" + "\n\n".join(sys_parts) + "\n\n"
+    for m in non_sys:
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                m["content"] = prefix + c
+            elif isinstance(c, list):
+                new_parts = []
+                injected = False
+                for part in c:
+                    if isinstance(part, dict) and part.get("type") == "text" and not injected:
+                        p_copy = dict(part)
+                        p_copy["text"] = prefix + str(p_copy.get("text") or "")
+                        new_parts.append(p_copy)
+                        injected = True
+                    else:
+                        new_parts.append(part)
+                if not injected:
+                    new_parts.insert(0, {"type": "text", "text": prefix.strip()})
+                m["content"] = new_parts
+            break
+    return non_sys
 
 
 async def get_ai_response(
@@ -575,7 +630,8 @@ async def get_ai_response(
                 # Only sent for Gemini models; other providers may reject it.
                 # =================================================================
                 extra_kwargs = {}
-                if "gemini" in model_name.lower():
+                is_gemma_model = "gemma" in model_name.lower()
+                if "gemini" in model_name.lower() and not is_gemma_model:
                     extra_kwargs["reasoning_effort"] = REASONING_EFFORT
                     # gemini-3.5-flash-lite IGNORES custom temperature values,
                     # so it is not sent unless explicitly requested via .env
@@ -586,6 +642,8 @@ async def get_ai_response(
                     model_name, messages, tools
                 )
 
+                max_tok = min(MAX_OUTPUT_TOKENS, 8192) if is_gemma_model else MAX_OUTPUT_TOKENS
+
                 call_kwargs = {
                     "model": model_name,
                     "messages": req_messages,
@@ -593,13 +651,17 @@ async def get_ai_response(
                     "api_key": target_api_key,
                     "api_base": target_base_url,
                     "timeout": TIMEOUT_SEC,
-                    "max_tokens": MAX_OUTPUT_TOKENS,
+                    "max_tokens": max_tok,
                     **extra_kwargs,
                 }
+
                 if target_temperature is not None:
                     call_kwargs["temperature"] = target_temperature
 
                 try:
+                    if is_gemma_model:
+                        call_kwargs["messages"] = _siapkan_pesan_gemma(req_messages)
+                        call_kwargs.pop("reasoning_effort", None)
                     response = await litellm.acompletion(**call_kwargs)
                 except BadRequestError:
                     # Jika aggregator/proxy tidak mendukung array cache_control pada system/tools,
@@ -608,6 +670,29 @@ async def get_ai_response(
                         call_kwargs["messages"] = messages
                         call_kwargs["tools"] = tools
                         response = await litellm.acompletion(**call_kwargs)
+                    elif is_gemma_model:
+                        # Gemma via Google AI Studio dapat menolak systemInstruction;
+                        # gabungkan pesan system ke pesan user pertama lalu ulangi sekali.
+                        sys_parts = [
+                            str(m.get("content") or "")
+                            for m in req_messages
+                            if m.get("role") == "system" and m.get("content")
+                        ]
+                        non_sys = [
+                            dict(m) for m in req_messages if m.get("role") != "system"
+                        ]
+                        if sys_parts and non_sys:
+                            nl = chr(10)
+                            prefix = "[INSTRUCTIONS]" + nl + (nl * 2).join(sys_parts) + (nl * 2)
+                            for m in non_sys:
+                                if m.get("role") == "user" and isinstance(m.get("content"), str):
+                                    m["content"] = prefix + m["content"]
+                                    break
+                            call_kwargs["messages"] = non_sys
+                            call_kwargs.pop("reasoning_effort", None)
+                            response = await litellm.acompletion(**call_kwargs)
+                        else:
+                            raise
                     else:
                         raise
 
