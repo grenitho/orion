@@ -857,7 +857,12 @@ export class SetupWizardPanel {
         // the managed block is rewritten at the end of the file.
         const kept = baseText.split(/\r?\n/).filter(raw => {
             const t = raw.trim();
-            if (!t || t.startsWith('#')) { return true; }
+            if (!t) { return true; }
+            if (t.startsWith('#')) {
+                if (/^#\s*---\s*Managed by the Orion Setup Wizard\b/i.test(t)) { return false; }
+                if (/^#\s*GEMINI_API_KEY_1=\s*\(no Gemini key saved yet\)/i.test(t)) { return false; }
+                return true;
+            }
             const eq = t.indexOf('=');
             if (eq < 0) { return true; }
             const key = t.slice(0, eq).trim();
@@ -865,6 +870,7 @@ export class SetupWizardPanel {
                 && key !== 'DEFAULT_MODEL'
                 && key !== 'GEMINI_DISABLED'
                 && key !== 'ROUTER_FALLBACK'
+                && !/^SUBAGENT_(EXPLORER|VERIFIER|WORKERS)_MODEL$/.test(key)
                 && !/^PROVIDER_\d+_(NAME|API_KEY|BASE_URL|MODELS|TEMPERATURE)$/.test(key);
         });
         while (kept.length && !kept[kept.length - 1].trim()) { kept.pop(); }
@@ -883,7 +889,7 @@ export class SetupWizardPanel {
         if (routerFallback) { block.push('ROUTER_FALLBACK=' + routerFallback); }
         // Preserve global sub-agent model profiles saved from the Sub-agent card
         for (const subKey of ['SUBAGENT_EXPLORER_MODEL', 'SUBAGENT_VERIFIER_MODEL', 'SUBAGENT_WORKERS_MODEL']) {
-            const m = existing.match(new RegExp('^' + subKey + '=(.+)$', 'm'));
+            const m = baseText.match(new RegExp('^' + subKey + '=(.+)$', 'm'));
             if (m && m[1].trim()) { block.push(subKey + '=' + m[1].trim()); }
         }
         groups.forEach((g, i) => {
