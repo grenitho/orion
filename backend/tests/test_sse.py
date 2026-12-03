@@ -28,6 +28,7 @@ from app.services import sse
 from app.services.stream_utils import PENANDA_DONE, buat_event_done
 
 MAIN = Path(__file__).resolve().parents[1] / "app" / "main.py"
+CHAT_ROUTER = Path(__file__).resolve().parents[1] / "app" / "routers" / "chat.py"
 AGENT_LOOP = Path(__file__).resolve().parents[1] / "app" / "services" / "agent_loop.py"
 
 
@@ -107,8 +108,10 @@ def _panggilan_sse_ev(path: Path) -> tuple[set, list[int]]:
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "ev"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "sse"
+            and (
+                (isinstance(node.func.value, ast.Name) and node.func.value.id == "sse")
+                or (isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "sse")
+            )
         ):
             assert node.args and isinstance(node.args[0], ast.Constant), (
                 f"sse.ev at line {node.lineno} in {path.name} must receive a literal event name"
@@ -120,12 +123,12 @@ def _panggilan_sse_ev(path: Path) -> tuple[set, list[int]]:
 
 
 def test_main_py_hanya_pakai_sse_ev_dengan_nama_beku():
-    """Since Phase C step 4 this guards BOTH files: main.py (the no-project
-    error frame + the kirim_status construction) and agent_loop.py (every
-    frame of the loop itself). Status frames inside the loop must go through
-    deps.kirim_status, whose single sse.ev('status', ...) construction site
-    lives in main.py's Deps build."""
-    for path in (MAIN, AGENT_LOOP):
+    """Guards main.py, routers/chat.py (the no-project error frame + the
+    kirim_status construction), and agent_loop.py (every frame of the loop
+    itself). Status frames inside the loop must go through deps.kirim_status,
+    whose single sse.ev('status', ...) construction site lives in
+    routers/chat.py's Deps build."""
+    for path in (MAIN, CHAT_ROUTER, AGENT_LOOP):
         manual = _frame_manual(path)
         assert not manual, (
             f"{path.name} assembles SSE frames manually again at lines {manual}; "
@@ -133,8 +136,9 @@ def test_main_py_hanya_pakai_sse_ev_dengan_nama_beku():
         )
 
     nama_main, status_main = _panggilan_sse_ev(MAIN)
+    nama_chat, status_chat = _panggilan_sse_ev(CHAT_ROUTER)
     nama_loop, status_loop = _panggilan_sse_ev(AGENT_LOOP)
-    gabungan = nama_main | nama_loop
+    gabungan = nama_main | nama_chat | nama_loop
     assert gabungan, "no sse.ev calls found — did the transformation get lost?"
     assert gabungan <= set(sse.FROZEN_EVENTS), (
         f"unknown event names: {sorted(gabungan - set(sse.FROZEN_EVENTS))}. "
@@ -143,7 +147,7 @@ def test_main_py_hanya_pakai_sse_ev_dengan_nama_beku():
     assert not status_loop, (
         f"agent_loop.py bypasses deps.kirim_status with direct status frames at lines {status_loop}"
     )
-    assert status_main, (
-        "main.py no longer builds kirim_status via sse.ev('status', ...) — the "
-        "loop would lose its status frames"
+    assert status_chat, (
+        "routers/chat.py no longer builds kirim_status via sse.ev('status', ...) — "
+        "the loop would lose its status frames"
     )
