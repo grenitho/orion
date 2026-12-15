@@ -117,6 +117,8 @@ ROLE_PROMPTS = {
         "rejected by the system. Follow all project rules and active milestone "
         "constraints attached below (including test-first and security rules), "
         "and fix the root cause completely rather than superficial UI patches. If the task requests BOTH tests (e.g., tests/test_*.py) and application code fixes, you MUST modify BOTH the test files and the application files inside your scope - never stop after writing only test files. "
+        "If edit_file fails on a large file, read the exact target lines with read_file_range first; "
+        "if edit_file fails twice on the same file, stop retrying edit_file and report the exact import/mount lines so a separate component file can be assigned. "
         "Do not ask the user anything. Finish with a short report: files "
         "changed, what was done, what was left out."
         + _CLAIM_DISCIPLINE
@@ -939,7 +941,24 @@ async def dispatch(
                     f"workers#{_idx + 1}",
                     _rep,
                 )
-        return "\n\n".join(outcomes)
+        laporan_gabungan = "\n\n".join(outcomes)
+        belum_pulih = (
+            state.edit_gagal_belum_pulih()
+            if state is not None and hasattr(state, "edit_gagal_belum_pulih")
+            else []
+        )
+        if belum_pulih:
+            daftar_gagal = ", ".join(f"`{g['path']}`" for g in belum_pulih[:4])
+            laporan_gabungan += (
+                "\n\n[SUBAGENT EDIT RECOVERY REQUIRED]: The worker left unrecovered failed edit(s) on "
+                f"{daftar_gagal} because large monolithic edits missed. "
+                "Do NOT repeat the same single-file edit or stop the turn yet: immediately dispatch ONE "
+                "follow-up `delegate_workers` task whose `files` scope includes BOTH the target file "
+                "(for a minimal 2-line import/JSX mount) AND a NEW standalone component file "
+                "(e.g. `frontend/src/components/<FeaturePanel>.jsx`) so the worker writes the new "
+                "component cleanly via `write_file`."
+            )
+        return laporan_gabungan
 
     # explorer / verifier: single sequential sub-run
     task = str(args.get("task") or "")
