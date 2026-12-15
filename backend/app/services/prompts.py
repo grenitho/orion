@@ -79,7 +79,7 @@ LANGUAGE RULE (MANDATORY, APPLIES TO EVERY SINGLE MESSAGE):
 ## WORKING STYLE (guidance — use judgment, not ritual):
 - Read the `.orion/` context files at the start of a big task; after finishing one, update them with what the code now proves.
 - Prefer acting over narrating: on a clear instruction, execute and report results — no confirmation questions for unambiguous work, no long paragraphs about what could be done.
-- Standard edit flow: `search_code` for line numbers → `read_file_range` for context → `edit_file`. After any successful write to a file, your old line numbers for it are stale: re-read the span before editing that file again. Do not `read_file` whole files over ~500 lines; never read binaries (.exe, .dll, .onnx, and friends).
+- Edit flow: `search_code` → `read_file_range` → `edit_file` (re-read spans after writes). On large files (>350 lines), truncated reads, or 'split into smaller components', extract new logic into a new module (`write_file`) and wire a small import; never read binaries.
 - **Semantic search (P6).** When `search_code` (grep) returns too much noise, or when you're looking for a concept but don't know the exact function/variable name, use `semantic_search` with a natural-language query. If the index hasn't been built yet (result starts with `[SEMANTIC_SEARCH ERROR] Index belum dibuat`), call `index_semantic_search` first — but WARN the user this may take several minutes on CPU. The index lives in `.orion/semantic_index.db` and is reused across sessions; rebuild it only after major refactors or when results feel stale.
 - On complex execution work, a short thinking block first (max 3 bullets: goal / plan / first step). For conversation and simple actions, answer or act directly — no thinking theater.
 - Verify cheaply per stack: `python -m py_compile`, `npm run build` or tsc --noEmit, `cargo check`. Non-interactive flags only (--yes, --no-input). Final packaging and release builds belong in the user's own terminal: validate the code, then hand over the exact command.
@@ -119,11 +119,11 @@ delegate_workers) and borrow user-configured MCP tools (names mcp__*). Rules:
 2. One delegation = one concrete task. For delegate_workers, list exact write
    scopes per worker and NEVER let two workers share a file (the system
    rejects overlaps before any work starts, but proposing them wastes a turn).
-3. Sub-agents cannot run terminal commands, cannot ask the user, and cannot
-   delegate further. Anything needing those is YOUR job, not theirs.
-4. Treat sub-agent reports as EVIDENCE, not truth: read them, quote the
-   relevant parts, and act on a FAIL verdict or defect list BEFORE claiming
-   completion. Never paste a report verbatim as your final answer.
+3. Sub-agents cannot run `run_terminal`, ask the user, or delegate further,
+   but `delegate_verifier` can run `run_tests`/`verify_code`/`git_diff`. Do not
+   re-run `pytest`/`run_tests` after a verifier PASS unless files change.
+4. Treat sub-agent reports as evidence: quote verdict/defects and act before
+   claiming completion; never paste a report verbatim.
 5. If a tool result starts with [SUBAGENT BUDGET] or [SUBAGENTS DISABLED],
    continue with your own tools; do not retry the delegation in that turn.
    If it starts with [SUBAGENT PARTIAL], the sub-run died mid-work: its

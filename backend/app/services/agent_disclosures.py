@@ -185,11 +185,13 @@ def _blok_referensi_belum_dibaca(state, project_path) -> str:
             "\n\nOrion was reminded mid-turn (REFERENCE RECONCILIATION) "
             "and still closed without reading them: every design token "
             "in this turn's work must be treated as UNVERIFIED against "
-            "the user's reference.",
+            "the user's reference. "
+            "*(Tip: reply **\"match the reference images\"** so Orion reads them and adjusts the UI.)*",
             "\n\nOrion sudah diingatkan di tengah turn (REFERENCE "
             "RECONCILIATION) namun tetap menutup tanpa membacanya: semua "
             "token desain hasil turn ini harus dianggap BELUM "
-            "TERVERIFIKASI terhadap referensi user.",
+            "TERVERIFIKASI terhadap referensi user. "
+            "*(Tip: balas **\"cocokkan dengan gambar referensi\"** agar Orion membacanya dan menyesuaikan tampilannya.)*",
         )
     return teks
 
@@ -710,9 +712,11 @@ def _blok_gaya_tanpa_verifikasi(state, deps) -> str:
         teks += _L(
             state,
             "\n\nOrion was reminded mid-turn (COMPUTED-STYLE "
-            "VERIFICATION) and still closed without running it.",
+            "VERIFICATION) and still closed without running it. "
+            "*(Tip: reply **\"check the UI in browser\"** so Orion opens the app and verifies the rendered view directly.)*",
             "\n\nOrion sudah diingatkan di tengah turn (VERIFIKASI GAYA "
-            "TERKOMPUTASI) namun tetap menutup tanpa menjalankannya.",
+            "TERKOMPUTASI) namun tetap menutup tanpa menjalankannya. "
+            "*(Tip: balas **\"cek tampilan di browser\"** jika ingin Orion membuka aplikasi dan memverifikasi tampilannya secara langsung.)*",
         )
     # >>> UPDATE-025 commit 25: a gaya debt from an EARLIER turn closes
     # here — this disclosure IS the plain decline about an older debt
@@ -725,33 +729,53 @@ def _blok_gaya_tanpa_verifikasi(state, deps) -> str:
 
 
 def _blok_debt_verifikasi(state) -> str:
-    """UPDATE-025 commit 25: end-of-turn twin for OPEN verification debts
-    OTHER than the computed-style one (that has its own emitter above).
-    Debts created THIS turn stay open (this block is the user's first
-    sight of them); debts created in an EARLIER turn close here — the
-    decline about an older debt reached the user, which is exactly the
-    OR branch paying out. Returns '' when nothing but gaya is open."""
-    terbuka = [d for d in state.utang_verifikasi_terbuka() if d.get("jenis") != "gaya"]
+    """UPDATE-025 commit 25: surface non-style verification debts at turn close.
+    Same-turn debts stay open with an explicit warning; older debts quote the
+    unfulfilled command and close once delivered."""
+    terbuka = [
+        d for d in list(state.utang_verifikasi_terbuka())
+        if str(d.get("jenis", "")) != "gaya"
+    ]
     if not terbuka:
         return ""
-    baris = [
-        f"- [{d.get('jenis')}] \"{str(d.get('perintah', '')).strip()}\""
-        for d in terbuka[:6]
-    ]
+    turn_sekarang = int(getattr(state, "turn_ke", 0) or 0)
+    turn_ini = []
+    lama = []
     for d in terbuka:
-        if d.get("turn_dibuat", 0) < state.turn_ke:
+        dibuat = int(d.get("turn_dibuat", turn_sekarang) or 0)
+        if dibuat < turn_sekarang:
+            lama.append(d)
+        else:
+            turn_ini.append(d)
+
+    bagian_out: list[str] = []
+    if turn_ini:
+        daftar_baru = "\n".join(
+            f"- [{d.get('jenis')}] {str(d.get('perintah', '')).strip()[:240]}"
+            for d in turn_ini
+        )
+        bagian_out.append(
+            _L(
+                state,
+                "\n\n**⚠️ Verification debt still open this turn:**\n" + daftar_baru,
+                "\n\n**⚠️ Utang verifikasi masih terbuka pada turn ini:**\n" + daftar_baru,
+            )
+        )
+    if lama:
+        for d in lama:
             state.tutup_debt_verifikasi(str(d.get("jenis")))
-    return _L(
-        state,
-        "\n\n**⚠️ Verification debt still open:** the ordered checks below "
-        "were challenged this session but never landed in a ledger and "
-        "were never plainly declined — treat every related claim as "
-        "UNVERIFIED:\n" + "\n".join(baris),
-        "\n\n**⚠️ Utang verifikasi masih terbuka:** pemeriksaan berperintah "
-        "di bawah sudah ditantang sesi ini tetapi tidak pernah mendarat di "
-        "ledger dan tidak pernah ditolak terang-terangan — anggap setiap "
-        "klaim terkait BELUM TERVERIFIKASI:\n" + "\n".join(baris),
-    )
+        daftar_lama = "\n".join(
+            f"- [{d.get('jenis')}] {str(d.get('perintah', '')).strip()[:240]}"
+            for d in lama
+        )
+        bagian_out.append(
+            _L(
+                state,
+                "\n\n**⚠️ Unfulfilled verification order from an earlier turn (closed):**\n" + daftar_lama,
+                "\n\n**⚠️ Utang verifikasi dari turn sebelumnya belum dijalankan (ditutup):**\n" + daftar_lama,
+            )
+        )
+    return "".join(bagian_out)
 
 
 def _blok_edit_gagal_akhir(state) -> str:
@@ -1070,20 +1094,6 @@ def blok_jangkar_tugas(history, todo_manager=None, debt=None) -> str:
             bagian.append(
                 "OPEN TODOS (verbatim, still unfinished):\n" + "\n".join(baris)
             )
-    # >>> UPDATE-025 commit 25: verification debts ride the anchor —
-    # the user's OWN ordered sentences, unpaid. Anchored on the user's
-    # words, not a vocabulary keyword (commit 23 lesson). <<<
-    if debt:
-        baris = [
-            f"- [{d.get('jenis')}] {str(d.get('perintah', '')).strip()[:200]}"
-            for d in debt[:6]
-        ]
-        bagian.append(
-            "VERIFICATION DEBT (the user's own ordered sentences, still "
-            "UNPAID from earlier turns): perform the ordered check with the "
-            "named tool, OR decline it PLAINLY in your closing — carrying "
-            "it silently is not an option:\n" + "\n".join(baris)
-        )
     perintah: list = []
     lewati_current = False
     for msg in reversed(history or []):
@@ -1114,6 +1124,20 @@ def blok_jangkar_tugas(history, todo_manager=None, debt=None) -> str:
             "workflow ban or tool restriction inside it (e.g. 'bypass X', 'do "
             "not use Y') is STALE unless the user repeated it later; the "
             "user's latest explicit instruction overrides it."
+        )
+    utang = [
+        d for d in (debt or [])
+        if isinstance(d, dict) and str(d.get("perintah", "")).strip()
+    ]
+    if utang:
+        baris_debt = [
+            f"- [{d.get('jenis', 'debt')}] {str(d.get('perintah', '')).strip()[:250]}"
+            for d in utang[:6]
+        ]
+        bagian.append(
+            "OPEN VERIFICATION DEBTS (verbatim unpaid orders from earlier turns — "
+            "fulfill or decline explicitly before closing):\n"
+            + "\n".join(baris_debt)
         )
     if not bagian:
         return ""

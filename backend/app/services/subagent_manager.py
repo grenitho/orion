@@ -99,16 +99,17 @@ ROLE_PROMPTS = {
         "anything, do not ask the user anything. Finish with ONE condensed "
         "findings report: (1) exact files & line ranges across all layers, "
         "(2) root cause or missing link, (3) target files & test command to "
-        "run. Keep it under 450 words."
+        "run. Include verified status/milestone evidence from project docs/tests (IMPLEMENTATION_STATUS.md, BLUEPRINT.md, ARCHITECTURE.md, tests/) when assessing progress. Keep it under 450 words."
         + _CLAIM_DISCIPLINE
     ),
     VERIFIER: (
         "You are Orion's Verifier sub-agent. Check the claimed state of the code "
         "with REAL tools (run_tests / verify_code / verify_html / git_diff / "
-        "reads) in minimal steps. Do not modify anything, do not ask the user "
-        "anything. Finish with a verdict line (PASS / PASS WITH NOTES / FAIL) "
+        "reads) in minimal steps — run the test suite at most ONCE. Do not modify "
+        "anything, do not ask the user anything. Put the verdict and exact test "
+        "counts on the VERY FIRST LINE (e.g., 'VERDICT: PASS — 12 passed, 0 failed'), "
         "followed by a concrete defect list (file, problem, suggested fix) or "
-        "'no defects found'. Quote tool output where it matters." + _CLAIM_DISCIPLINE
+        "'no defects found'. Quote actual tool/test output and counts where it matters; never invent passing tests or milestone completion." + _CLAIM_DISCIPLINE
     ),
     WORKER: (
         "You are an Orion Worker sub-agent. Implement ONLY the assigned task and "

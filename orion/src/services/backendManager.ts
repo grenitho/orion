@@ -345,6 +345,10 @@ export function detachOrStopBackend(): void {
     ownedByThisWindow = false;
 }
 
+export function isBackendStarting(): boolean {
+    return ensureInFlight !== null;
+}
+
 export async function ensureBackendRunning(): Promise<boolean> {
     if (ensureInFlight) {
         return ensureInFlight;
@@ -362,21 +366,7 @@ async function _ensureBackendRunningInternal(): Promise<boolean> {
     const workspacePath = folders && folders.length > 0 ? folders[0].uri.fsPath : '';
     console.log(`[BACKEND] Current workspace root: ${workspacePath || '(no workspace)'}`);
 
-    // 1. Pre-flight GET /health probe (1.5s timeout on explicit 127.0.0.1:8000)
-    // If a shared Orion backend from another window is already running, attach directly
-    // without spawning a duplicate uvicorn process.
-    const preflight = await fetchWithTimeout(`${BACKEND_BASE_URL}/health`, orionHeaders(), 1500);
-    const preHealth = (preflight && preflight.status === 200 ? preflight.body : null) as HealthInfo | null;
-    if (preHealth && preHealth.app === 'orion-backend') {
-        const inspectionFast = await inspectPort8000(workspacePath);
-        if (inspectionFast.kind === 'fresh') {
-            ownedByThisWindow = false;
-            console.log(`[BACKEND] Shared Orion backend already alive (version ${preHealth.version}, pid ${preHealth.pid}). Attaching workspace.`);
-            await attachWorkspaceToBackend(workspacePath, 'default');
-            return true;
-        }
-    }
-
+    // 1. Single-pass identity & health inspection on 127.0.0.1:8000
     const inspection = await inspectPort8000(workspacePath);
     switch (inspection.kind) {
         case 'fresh':
@@ -607,7 +597,7 @@ export async function killPort8000(): Promise<boolean> {
     ownedByThisWindow = false;
 
     const sweeper = process.platform === 'win32'
-        ? 'for /f "tokens=5" %a in (\'netstat -ano -p tcp ^| findstr ":8000 " ^| findstr LISTENING\') do taskkill /F /PID %a'
+        ? 'for /f "tokens=5" %a in (\'netstat -ano -p tcp ^| findstr ":8000 " ^| findstr LISTENING\') do taskkill /F /T /PID %a'
         : "lsof -ti tcp:8000 -sTCP:LISTEN | xargs -r kill -9";
     await new Promise<void>((resolve) => {
         const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';

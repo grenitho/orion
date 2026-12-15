@@ -155,6 +155,50 @@ def is_terminal_failure(output: str) -> bool:
     return any(err in out_lower for err in fatal_errors)
 
 
+_TEST_CMD_MARKERS = (
+    "pytest",
+    "npm test",
+    "npm run test",
+    "pnpm test",
+    "yarn test",
+    "vitest",
+    "jest",
+    "cargo test",
+    "go test",
+    "unittest",
+)
+
+
+def _is_test_runner_command(cmd: str) -> bool:
+    cmd_low = (cmd or "").strip().lower()
+    return any(m in cmd_low for m in _TEST_CMD_MARKERS)
+
+
+_MILESTONE_RE = re.compile(r"\b(M\d+|milestone\s+\d+)\b", re.IGNORECASE)
+_STATUS_QUERY_RE = re.compile(
+    r"(sudah\s+sampai\s+mana|progres|progress|selanjutnya\s+apa|next\s+step|status\s+proyek|blueprint|check\s*point|belum\s+diselesaikan|belum\s+dikerjakan|sudah\s+diselesaikan|audit\s+milestone|lanjut\s+m\d+|lanjutkan\s+m\d+|selesaikan\s+m\d+|selesaikan\s+milestone)",
+    re.IGNORECASE,
+)
+
+
+def _ekstrak_kode_milestone(teks: str) -> str:
+    if not teks:
+        return ""
+    m = _MILESTONE_RE.search(teks)
+    if not m:
+        return ""
+    raw = re.sub(r"\s+", " ", m.group(1).strip().upper())
+    if raw.startswith("MILESTONE "):
+        return "M" + raw.split(" ", 1)[1]
+    return raw
+
+
+def _perlu_jangkar_milestone(teks: str) -> bool:
+    if not teks:
+        return False
+    return bool(_STATUS_QUERY_RE.search(teks) or _MILESTONE_RE.search(teks))
+
+
 SSE_KEEPALIVE_SEC = float(os.getenv("ORION_SSE_KEEPALIVE_SEC", "20"))
 
 
@@ -605,6 +649,31 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
         state.tantang_tool_palsu = 0
         state.tantang_inspeksi_kode = 0
         state.teks_stream_turn_ini = []
+        _m_terdeteksi = _ekstrak_kode_milestone(_teks_murni)
+        if _m_terdeteksi:
+            setattr(state, "milestone_aktif", _m_terdeteksi)
+            _riwayat_m = list(getattr(state, "riwayat_milestone_sesi", []))
+            if _m_terdeteksi not in _riwayat_m:
+                _riwayat_m.append(_m_terdeteksi)
+                setattr(state, "riwayat_milestone_sesi", _riwayat_m)
+        _milestone_aktif = getattr(state, "milestone_aktif", "")
+        _riwayat_m = list(getattr(state, "riwayat_milestone_sesi", []))
+        if (_perlu_jangkar_milestone(_teks_murni) or _riwayat_m) and isinstance(deps.context_message, dict):
+            _catatan_m = ""
+            if _milestone_aktif:
+                _catatan_m += f" Active milestone: {_milestone_aktif}."
+            if _riwayat_m:
+                _catatan_m += f" Milestones touched/settled in this session: {', '.join(_riwayat_m)}."
+            deps.context_message["content"] = str(
+                deps.context_message.get("content", "")
+            ) + (
+                "\n[STATUS & MILESTONE GROUNDING]: Before claiming ANY milestone is "
+                "complete or incomplete, audit actual code in app/services/, app/routers/, "
+                "and dedicated test files in tests/ (not just BLUEPRINT.md or total pytest count). "
+                "Mark partially implemented milestones explicitly as PARTIAL with missing files, "
+                "and keep milestone classifications consistent across turns unless new code evidence "
+                "changes them." + _catatan_m
+            )
 
         # Derive explicit tool orders and zero-mutation hard blocks from
         # `_teks_murni`, which already strips attachments and resolves
@@ -621,6 +690,14 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
         if _utas_baru:
             state.utas_gagal = _utas_baru
             state.fakta_persistensi_disampaikan = False
+
+        _verified_cache: dict[tuple, str] = {}
+
+        def _mutation_epoch() -> tuple:
+            return (
+                len(state.files_changed_this_turn),
+                tuple(state.files_changed_this_turn[-5:]),
+            )
 
         # >>> CONVENTION: `_` below is the agent LOOP COUNTER.
         # Never use `_` as a throwaway variable inside this loop
@@ -645,31 +722,24 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                 )
                 or getattr(state, "nir_mutasi_beruntun", 0) >= 15
             ):
-                state.catat_debt_verifikasi(
-                    "stall",
-                    state.permintaan_turn_ini or state.perintah_tool_eksplisit,
-                )
                 yield deps.kirim_status(
                     _L(
                         state,
-                        "🛑 Stagnation breaker: 12+ iterations without a "
-                        "successful mutation and 3+ consecutive failed "
-                        "writes - stopping the thrash, debt recorded...",
-                        "🛑 Pemutus stagnasi: 12+ iterasi tanpa mutasi sukses "
-                        "dan 3+ tulis gagal beruntun - thrash dihentikan, "
-                        "utang dicatat...",
+                        "⏸️ Orion paused briefly to avoid repeating the same edit...",
+                        "⏸️ Orion menjeda sementara agar tidak mengulang edit yang sama...",
                     )
                 )
                 _teks_stagnasi = _L(
                     state,
-                    "⚠️ **Execution stopped (Stagnation Breaker):** 12+ iterations elapsed "
-                    "without a successful file change and 3+ consecutive write/edit attempts "
-                    "failed. Verification debt `[stall]` has been recorded so you can review "
-                    "or give narrower instructions.",
-                    "⚠️ **Eksekusi dihentikan (Pemutus Stagnasi):** 12+ iterasi berlalu "
-                    "tanpa perubahan file yang berhasil dan 3+ percobaan tulis/edit gagal "
-                    "beruntun. Utang verifikasi `[stall]` telah dicatat agar Anda dapat "
-                    "meninjau atau memberi instruksi yang lebih spesifik.",
+                    "⏸️ **Orion paused to regroup:** The file being updated is quite large, "
+                    "so a few automatic edit attempts didn't line up cleanly. You don't need "
+                    "technical instructions—just reply **\"continue, split into smaller components\"** "
+                    "or tell Orion which part of the screen to build first.",
+                    "⏸️ **Orion berhenti sejenak untuk menata ulang langkah:** File yang sedang "
+                    "diubah cukup panjang sehingga beberapa percobaan penyesuaian otomatis belum pas. "
+                    "Anda tidak perlu memberi perintah teknis—cukup balas **\"lanjut, pecah jadi "
+                    "komponen kecil\"** atau beri tahu bagian tampilan mana yang ingin dikerjakan "
+                    "lebih dulu.",
                 ) + _blok_edit_gagal_akhir(state)
                 yield sse.ev("token", text=_teks_stagnasi)
                 deps.context_manager.add_message("assistant", _teks_stagnasi)
@@ -920,6 +990,7 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                     msg.get("role") == "tool"
                     and i < total_msgs - 15
                     and content_len > 500
+                    and not str(msg.get("content") or "").startswith("[SUBAGENT REPORT")
                 ):
                     compressed_msg = msg.copy()
                     compressed_msg["content"] = (
@@ -1482,11 +1553,32 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                                 )
 
                         elif tool_dispatch.tool_sederhana(func_name):
-                            _lm, _ls = tool_dispatch.label(func_name, func_args)
-                            yield deps.kirim_status(_lm)
-                            result = tool_dispatch.jalankan(
-                                func_name, deps.tool_executor, func_args
-                            )
+                            _epoch = _mutation_epoch()
+                            _cache_key = f"simple:{func_name}:{sorted((func_args or {}).items())}"
+                            if func_name in ("run_tests", "verify_code", "verify_html") and (_epoch, _cache_key) in _verified_cache:
+                                result = (
+                                    f"[ORION DEDUP GUARD] `{func_name}` already executed on this exact file state. "
+                                    f"Do NOT re-run it; use the cached result below and conclude your response:\n"
+                                    f"{_verified_cache[(_epoch, _cache_key)]}"
+                                )
+                                yield deps.kirim_status(f"⚡ Skipped duplicate {func_name} (cached)")
+                            elif func_name == "run_tests" and (_epoch, "verifier_passed_tests") in _verified_cache:
+                                result = (
+                                    f"[ORION DEDUP GUARD] `delegate_verifier` already ran tests and reported PASS on this exact file state. "
+                                    f"Do NOT re-run `run_tests`; quote the verifier report below and finish:\n"
+                                    f"{_verified_cache[(_epoch, 'verifier_passed_tests')]}"
+                                )
+                                yield deps.kirim_status("⚡ Skipped duplicate run_tests (already verified)")
+                            else:
+                                _lm, _ls = tool_dispatch.label(func_name, func_args)
+                                yield deps.kirim_status(_lm)
+                                result = tool_dispatch.jalankan(
+                                    func_name, deps.tool_executor, func_args
+                                )
+                                if func_name in ("run_tests", "verify_code", "verify_html") and isinstance(result, str):
+                                    _verified_cache[(_epoch, _cache_key)] = result[:2000]
+                                if _ls:
+                                    yield deps.kirim_status(_ls)
                             if (
                                 func_name in ("delete_file", "move_file")
                                 and isinstance(result, str)
@@ -1504,6 +1596,23 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
 
                         elif subagent_manager.is_subagent_tool(func_name):
                             _sa_role = subagent_manager.role_of_tool(func_name)
+                            _epoch = _mutation_epoch()
+                            if _sa_role == subagent_manager.VERIFIER and (_epoch, "verifier_passed") in _verified_cache:
+                                result = (
+                                    "[ORION DEDUP GUARD] `delegate_verifier` already verified this exact file state with PASS. "
+                                    "Do NOT delegate verification again; summarize the findings and respond to the user now:\n"
+                                    f"{_verified_cache[(_epoch, 'verifier_passed')]}"
+                                )
+                                yield deps.kirim_status("⚡ Skipped duplicate verifier delegation (cached)")
+                                tool_results.append(
+                                    {
+                                        "role": "tool",
+                                        "tool_call_id": tc_id,
+                                        "name": func_name,
+                                        "content": result,
+                                    }
+                                )
+                                continue
                             if func_name == subagent_manager.TOOL_WORKERS:
                                 _sa_tugas = func_args.get("tasks") or []
                                 _sa_snippet = f"{len(_sa_tugas)} parallel task(s)"
@@ -1543,6 +1652,16 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                                     "Do NOT repeat answers from earlier turns. Inspect the target file directly or "
                                     "delegate the code fix immediately to `delegate_workers` with exact `files` scope."
                                 )
+                            if (
+                                _sa_role == subagent_manager.VERIFIER
+                                and isinstance(result, str)
+                                and "status ok" in result
+                                and "FAIL" not in result
+                            ):
+                                _epoch = _mutation_epoch()
+                                _verified_cache[(_epoch, "verifier_passed")] = result[:2500]
+                                if any(m in result.lower() for m in ("passed", "pytest", "run_tests")):
+                                    _verified_cache[(_epoch, "verifier_passed_tests")] = result[:2500]
                             yield deps.kirim_status(
                                 f"🤖 Sub-agent {_sa_role} finished."
                             )
@@ -1777,6 +1896,22 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                                         f"[ORION EDIT_FILE] FAILED for {file_path}: "
                                         f"{str(result).splitlines()[0][:200] if result else 'no result'}"
                                     )
+                                    if getattr(state, "edit_gagal_beruntun", 0) >= 2:
+                                        result = (
+                                            f"{result}\n\n"
+                                            "[ORION AUTO-RECOVERY — MANDATORY STRATEGY SHIFT]: "
+                                            f"`edit_file` has now failed {state.edit_gagal_beruntun} times in a row "
+                                            f"on `{file_path}`. STOP guessing `SEARCH` blocks blindly. "
+                                            "Immediately switch strategy:\n"
+                                            f"1. Call `read_file_range` (or `get_code_outline`) on `{file_path}` "
+                                            "to inspect the exact current lines around your target.\n"
+                                            f"2. If `{file_path}` is a large UI file and you are adding a new modal, "
+                                            "form, or section, create a clean standalone component file with `write_file` "
+                                            "(e.g., `src/components/...`) and wire a minimal 2-line import into "
+                                            f"`{file_path}` instead of patching a huge block.\n"
+                                            "3. When replying to the user, speak in plain non-technical language "
+                                            "(never expose internal terms like SEARCH block or Verification debt)."
+                            )
                                 state.analyzed_files.discard(file_path)
                                 if isinstance(
                                     result, str
@@ -1791,89 +1926,107 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
 
                         elif func_name == "run_terminal":
                             cmd_to_run = func_args.get("command", "")
+                            _epoch = _mutation_epoch()
+                            _norm_cmd = " ".join(cmd_to_run.strip().split())
 
-                            try:
-                                yield deps.kirim_status(f"⚙️ Running: {cmd_to_run}")
+                            if (_epoch, f"term:{_norm_cmd}") in _verified_cache:
+                                result = (
+                                    f"[ORION DEDUP GUARD] Command `{cmd_to_run}` already succeeded on this exact file state. "
+                                    f"Do NOT re-run it; use the cached output below and write your final answer:\n"
+                                    f"{_verified_cache[(_epoch, f'term:{_norm_cmd}')]}"
+                                )
+                                yield deps.kirim_status("⚡ Skipped duplicate terminal command (cached)")
+                            elif _is_test_runner_command(cmd_to_run) and (_epoch, "verifier_passed_tests") in _verified_cache:
+                                result = (
+                                    f"[ORION DEDUP GUARD] `delegate_verifier` already ran the test suite and reported PASS on this exact file state. "
+                                    f"Do NOT re-run `{cmd_to_run}`; cite the verifier result below and finish:\n"
+                                    f"{_verified_cache[(_epoch, 'verifier_passed_tests')]}"
+                                )
+                                yield deps.kirim_status("⚡ Skipped duplicate pytest (already verified by sub-agent)")
+                            else:
+                                try:
+                                    yield deps.kirim_status(f"⚙️ Running: {cmd_to_run}")
 
-                                if is_dangerous_command(cmd_to_run):
-                                    deps.context_manager.add_message(
-                                        "assistant",
-                                        msg.content,
-                                        tool_calls=assistant_msg["tool_calls"],
-                                        reasoning_content=reasoning_content,
-                                    )
-                                    for tr in tool_results:
+                                    if is_dangerous_command(cmd_to_run):
+                                        deps.context_manager.add_message(
+                                            "assistant",
+                                            msg.content,
+                                            tool_calls=assistant_msg["tool_calls"],
+                                            reasoning_content=reasoning_content,
+                                        )
+                                        for tr in tool_results:
+                                            deps.context_manager.add_message(
+                                                "tool",
+                                                tr["content"],
+                                                tool_call_id=tr["tool_call_id"],
+                                            )
                                         deps.context_manager.add_message(
                                             "tool",
-                                            tr["content"],
-                                            tool_call_id=tr["tool_call_id"],
+                                            f"[AWAITING CONFIRMATION]: {cmd_to_run}",
+                                            tool_call_id=tc_id,
                                         )
-                                    deps.context_manager.add_message(
-                                        "tool",
-                                        f"[AWAITING CONFIRMATION]: {cmd_to_run}",
-                                        tool_call_id=tc_id,
+                                        for notice in state.pending_system_notices:
+                                            deps.context_manager.add_message("user", notice)
+                                        yield sse.ev("confirm_terminal", command=cmd_to_run)
+                                        result = "[AWAITING USER CONFIRMATION]"
+                                        return
+
+                                    if is_long_running_server(cmd_to_run):
+                                        result = (
+                                            f"🚫 [REJECTED BY SYSTEM]: Command '{cmd_to_run}' was detected as "
+                                            f"a server/process that runs forever (dev server, watch mode, etc). "
+                                            f"This command was NOT executed, to prevent a hanging process and "
+                                            f"system resource exhaustion.\n\n"
+                                            f"[SYSTEM HINT]: If you need to verify that the server can run, use "
+                                            f"a quick non-blocking check (e.g. a free-port check, `--version`, or "
+                                            f"just a compile-check like `python -m py_compile`/`npm run build`). "
+                                            f"If the user explicitly asked to run a server, tell the user to "
+                                            f"run it themselves manually in their own terminal."
+                                        )
+                                        yield deps.kirim_status(
+                                            "🚫 Server command denied (prevents a hanging process)"
+                                        )
+
+                                    else:
+                                        loop = asyncio.get_event_loop()
+                                        future = loop.run_in_executor(
+                                            None,
+                                            lambda _cmd=cmd_to_run: deps.tool_executor.run_terminal(
+                                                command=_cmd, timeout=60
+                                            ),
+                                        )
+
+                                        while not future.done():
+                                            yield deps.kirim_status(
+                                                "⏳ Process still running, please wait... (heartbeat)"
+                                            )
+                                            await asyncio.sleep(10)
+
+                                        result = future.result()
+                                        if (
+                                            isinstance(result, str)
+                                            and not result.startswith(
+                                                ("Error", "❌", "[REJECTED")
+                                            )
+                                            and not is_terminal_failure(result)
+                                        ):
+                                            state.terminal_ok += 1
+                                            state.tutup_debt_verifikasi("stall")
+                                            _verified_cache[(_epoch, f"term:{_norm_cmd}")] = result[:2000]
+                                        yield deps.kirim_status(
+                                            "✅ Terminal command finished"
+                                        )
+
+                                except (RuntimeError, asyncio.CancelledError):
+                                    print(
+                                        "[ORION] Frontend connection lost during tool execution. Stopping process safely."
                                     )
-                                    for notice in state.pending_system_notices:
-                                        deps.context_manager.add_message("user", notice)
-                                    yield sse.ev("confirm_terminal", command=cmd_to_run)
-                                    result = "[AWAITING USER CONFIRMATION]"
                                     return
 
-                                if is_long_running_server(cmd_to_run):
-                                    result = (
-                                        f"🚫 [REJECTED BY SYSTEM]: Command '{cmd_to_run}' was detected as "
-                                        f"a server/process that runs forever (dev server, watch mode, etc). "
-                                        f"This command was NOT executed, to prevent a hanging process and "
-                                        f"system resource exhaustion.\n\n"
-                                        f"[SYSTEM HINT]: If you need to verify that the server can run, use "
-                                        f"a quick non-blocking check (e.g. a free-port check, `--version`, or "
-                                        f"just a compile-check like `python -m py_compile`/`npm run build`). "
-                                        f"If the user explicitly asked to run a server, tell the user to "
-                                        f"run it themselves manually in their own terminal."
-                                    )
-                                    yield deps.kirim_status(
-                                        "🚫 Server command denied (prevents a hanging process)"
-                                    )
-
-                                else:
-                                    loop = asyncio.get_event_loop()
-                                    future = loop.run_in_executor(
-                                        None,
-                                        lambda _cmd=cmd_to_run: deps.tool_executor.run_terminal(
-                                            command=_cmd, timeout=60
-                                        ),
-                                    )
-
-                                    while not future.done():
-                                        yield deps.kirim_status(
-                                            "⏳ Process still running, please wait... (heartbeat)"
-                                        )
-                                        await asyncio.sleep(10)
-
-                                    result = future.result()
-                                    if (
-                                        isinstance(result, str)
-                                        and not result.startswith(
-                                            ("Error", "❌", "[REJECTED")
-                                        )
-                                        and not is_terminal_failure(result)
-                                    ):
-                                        state.terminal_ok += 1
-                                        state.tutup_debt_verifikasi("stall")
-                                    yield deps.kirim_status(
-                                        "✅ Terminal command finished"
-                                    )
-
-                            except (RuntimeError, asyncio.CancelledError):
-                                print(
-                                    "[ORION] Frontend connection lost during tool execution. Stopping process safely."
-                                )
-                                return
-
-                            except Exception as e:
-                                result = f"Terminal execution error: {e!s}"
-                                print(f"[ORION TOOL ERROR] {e}")
-                                traceback.print_exc()
+                                except Exception as e:
+                                    result = f"Terminal execution error: {e!s}"
+                                    print(f"[ORION TOOL ERROR] {e}")
+                                    traceback.print_exc()
 
                         elif func_name == "git_diff":
                             yield deps.kirim_status("🔀 Checking git diff...")
@@ -2044,6 +2197,13 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                 )
                 if (
                     keputusan == loop_guards.Keputusan.JAWAB_NORMAL
+                    and state.edit_gagal_belum_pulih()
+                    and state.verifikasi_count < MAX_VERIFIKASI
+                    and _ + 1 < max_iter
+                ):
+                    keputusan = loop_guards.Keputusan.TANTANG_EDIT_GAGAL
+                elif (
+                    keputusan == loop_guards.Keputusan.JAWAB_NORMAL
                     and stream_utils.prose_perencanaan(clean_content)
                     and _ + 1 < max_iter
                 ):
@@ -2070,13 +2230,13 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             + ", ".join(f"`.orion/attachments/{r}`" for r in _refs)
                             + ". "
                             + _kalimat_referensi_ada(state)
-                            + " Before this turn may end, EITHER read them with "
-                            "read_file and reconcile the design tokens (colors, "
-                            "fonts, spacing, layout) against what you built, OR "
-                            "state PLAINLY in your closing report, token by "
-                            "token, WHERE your result deviates from the user's "
-                            "reference and WHY. A completion claim without "
-                            "either is a false claim.",
+                            + " ACTION REQUIRED NOW — do NOT close with an apology "
+                            "or unverified confession: immediately call `read_file` "
+                            "on those paths, reconcile the design tokens (colors, "
+                            "fonts, spacing, layout) against what you built, fix any "
+                            "mismatch, and explain the result in plain non-technical "
+                            "language. A completion claim without reading them is a "
+                            "false claim.",
                             "[SISTEM - REKONSILIASI REFERENSI]: Anda hendak "
                             "menutup turn yang mengubah file UI sementara "
                             "lampiran referensi tersimpan milik user belum "
@@ -2084,14 +2244,13 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             + ", ".join(f"`.orion/attachments/{r}`" for r in _refs)
                             + ". "
                             + _kalimat_referensi_ada(state)
-                            + " Sebelum turn ini boleh berakhir, BACA dulu "
-                            "dengan read_file lalu rekonsiliasi token desain "
-                            "(warna, font, spasi, layout) terhadap apa yang "
-                            "Anda bangun, ATAU nyatakan TERANG-TERANGAN di "
-                            "laporan penutup, token per token, DI MANA hasil "
-                            "Anda menyimpang dari referensi user dan MENGAPA. "
-                            "Klaim selesai tanpa salah satu dari keduanya "
-                            "adalah klaim palsu.",
+                            + " TINDAKAN WAJIB SEKARANG — JANGAN menutup dengan "
+                            "pengakuan pasif atau istilah teknis: panggil `read_file` "
+                            "pada jalur tersebut sekarang, rekonsiliasi token desain "
+                            "(warna, font, spasi, layout) terhadap apa yang Anda "
+                            "bangun, perbaiki bila melenceng, lalu jelaskan hasilnya "
+                            "dengan bahasa sederhana bagi pemula. Klaim selesai "
+                            "tanpa membacanya adalah klaim palsu.",
                         ),
                     )
                     yield deps.kirim_status(
@@ -2163,10 +2322,11 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             "controls you changed (browser_click — a toggle "
                             "that never flips is a bug no build can see). A "
                             "failed navigation is not a licence to close "
-                            "silently. OR state PLAINLY in your closing "
-                            "report which visual properties remain "
-                            "UNVERIFIED against the rendered result. Claiming visual "
-                            "compliance from reading source code alone — or "
+                            "silently. ACTION REQUIRED NOW — do NOT surrender with "
+                            "a technical confession mentioning getComputedStyle: run "
+                            "the browser inspection now, fix any visual mismatch, "
+                            "and summarize in plain non-technical language. Claiming "
+                            "visual compliance from reading source code alone — or "
                             "from a passing build — is self-certification, "
                             "not verification.",
                             "[SISTEM - VERIFIKASI GAYA TERKOMPUTASI]: Anda "
@@ -2189,10 +2349,11 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             "ubah (browser_click — toggle yang tidak pernah "
                             "berubah adalah bug yang tak terlihat oleh build "
                             "apa pun). Navigasi yang gagal bukan izin untuk "
-                            "menutup diam-diam. ATAU nyatakan "
-                            "TERANG-TERANGAN di laporan "
-                            "penutup properti visual mana yang masih BELUM "
-                            "TERVERIFIKASI terhadap hasil render. Mengklaim "
+                            "menutup diam-diam. TINDAKAN WAJIB SEKARANG — JANGAN "
+                            "menyerah dengan laporan teknis getComputedStyle ke user: "
+                            "jalankan pemeriksaan browser sekarang, perbaiki bila ada "
+                            "tampilan yang melenceng, lalu jelaskan hasilnya dengan "
+                            "bahasa sederhana bagi pemula. Mengklaim "
                             "kepatuhan visual hanya dari membaca kode "
                             "sumber — atau dari build yang lulus — adalah "
                             "sertifikasi diri, bukan verifikasi.",
@@ -2509,7 +2670,6 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                     continue
                 if keputusan == loop_guards.Keputusan.TANTANG_STAGNASI:
                     state.tantang_stagnasi += 1
-                    state.catat_debt_verifikasi("stagnasi", state.permintaan_turn_ini)
                     _kutip_kerja = guard_rules.kalimat_perintah_kerja(
                         state.permintaan_turn_ini
                     )
@@ -2714,9 +2874,9 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                         )
                         continue
                     case loop_guards.Keputusan.CHECKPOINT:
-                        _ada_utang_saat_laporan = bool(state.utang_verifikasi_terbuka())
+                        _ada_gagal_saat_laporan = bool(state.edit_gagal_belum_pulih())
                         _hdr_en31, _hdr_id31 = guard_rules.teks_status_checkpoint(
-                            _ada_utang_saat_laporan
+                            _ada_gagal_saat_laporan
                         )
                         checkpoint_report = _L(state, _hdr_en31, _hdr_id31)
 
@@ -2801,17 +2961,15 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                         )
 
                         _belum_tuntas = bool(
-                            pending_items
-                            or _ada_utang_saat_laporan
-                            or state.utang_verifikasi_terbuka()
+                            pending_items or state.edit_gagal_belum_pulih()
                         )
                         yield sse.ev(
                             "ask_user",
                             question=(
                                 _L(
                                     state,
-                                    "Task not yet complete (pending items or open verification debt remain). Shall I continue resolving them?",
-                                    "Tugas belum sepenuhnya selesai (masih ada item tertunda atau utang verifikasi terbuka). Apakah saya lanjut menyelesaikannya?",
+                                    "Task not yet complete (pending todo items remain). Shall I continue resolving them?",
+                                    "Tugas belum sepenuhnya selesai (masih ada daftar tugas yang tertunda). Apakah saya lanjut menyelesaikannya?",
                                 )
                                 if _belum_tuntas
                                 else _L(

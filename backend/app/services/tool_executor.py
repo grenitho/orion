@@ -165,15 +165,43 @@ class ToolExecutor:
         return "\n".join(tree) if tree else "Empty folder."
 
     def read_file(self, file_path: str) -> str:
-        """Read the full contents of a file."""
+        """Read file contents with line numbers; auto-bounds large files (head + tail)
+        so edits never guess line positions or whitespace."""
         full_path, err = self._resolve_safe_path(file_path)
         if err:
             return err
         try:
             with open(full_path, "r", encoding="utf-8") as f:
-                return f.read()
+                content = f.read()
         except Exception as e:
             return f"Error: Cannot read file. {e!s}"
+
+        lines = content.splitlines()
+        total_lines = len(lines)
+        if total_lines == 0:
+            return ""
+
+        if total_lines > 180 or len(content) > 8000:
+            head_end = min(total_lines, 140)
+            tail_start = max(head_end, total_lines - 40)
+            head_part = [f"{i + 1}: {lines[i]}" for i in range(head_end)]
+            tail_part = [f"{i + 1}: {lines[i]}" for i in range(tail_start, total_lines)]
+            gap_note = (
+                f"\n... [{tail_start - head_end} lines omitted: use read_file_range(file_path='{file_path}', "
+                f"start_line={head_end + 1}, end_line={tail_start}) if needed] ...\n"
+                if tail_start > head_end
+                else "\n"
+            )
+            return (
+                f"[BOUNDED FILE VIEW: '{file_path}' has {total_lines} lines. "
+                f"Showing head (1..{head_end}) and tail ({tail_start + 1}..{total_lines}) with line numbers. "
+                f"Prefer creating a NEW module/test file via write_file instead of large edits.]\n"
+                + "\n".join(head_part)
+                + gap_note
+                + "\n".join(tail_part)
+            )
+
+        return "\n".join(f"{i + 1}: {lines[i]}" for i in range(total_lines))
 
     def read_file_range(
         self, file_path: str, start_line: int = 1, end_line: int = 50
@@ -499,6 +527,27 @@ class ToolExecutor:
                     pasangan = (_s, _r)
                     break
             if pasangan is None:
+                fails = getattr(self, "_edit_fail_counts", None)
+                if fails is None:
+                    fails = {}
+                    setattr(self, "_edit_fail_counts", fails)
+                fails[file_path] = fails.get(file_path, 0) + 1
+                if file_path.lower().endswith(".md"):
+                    return (
+                        f"Error: SEARCH block not found in '{file_path}'. "
+                        f"[MARKDOWN EDIT REDIRECT]: Do NOT guess SEARCH blocks on '{file_path}'. "
+                        f"Call read_file(file_path='{file_path}') to inspect its exact text, "
+                        f"then update it cleanly using write_file."
+                    )
+                if fails[file_path] >= 2:
+                    return (
+                        f"Error: SEARCH block not found in the original file. "
+                        f"[HARD REDIRECT — STOP CALLING edit_file ON '{file_path}' THIS TURN]: "
+                        f"edit_file failed {fails[file_path]} times on '{file_path}'. "
+                        f"Do NOT retry edit_file on this file. Instead, create a NEW standalone file "
+                        f"using write_file (e.g. a new service module or new test file like "
+                        f"'tests/test_<feature>_extra.py') and import/run it directly."
+                    )
                 return (
                     f"Error: SEARCH block not found in the original file. "
                     f"There may be differing whitespace/newlines "
@@ -508,7 +557,9 @@ class ToolExecutor:
                     f"memory: re-read the exact region with read_file_range "
                     f"and rebuild the block from CURRENT content before "
                     f"retrying. Do NOT rewrite the whole file to work "
-                    f"around a miss."
+                    f"around a miss. If the file exceeds ~350 lines or the user asks "
+                    f"to split into smaller components, create a new focused module "
+                    f"with write_file and wire a minimal import instead of large edits."
                     f"\n\nYour SEARCH block:\n---\n{search_block}\n---"
                     + self._regio_terdekat(original_content, search_block)
                 )
@@ -533,6 +584,8 @@ class ToolExecutor:
         vonis = self._putusan_bukti(file_path, abs_path, new_content, sebelum, sesudah)
         if vonis is not None:
             return vonis
+        if hasattr(self, "_edit_fail_counts"):
+            self._edit_fail_counts.pop(file_path, None)
         sintaks = self._auto_syntax_py(file_path, abs_path, new_content)
 
         # The success prefix is a CONTRACT: the agent loop records evidence of
