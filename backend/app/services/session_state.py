@@ -250,7 +250,9 @@ class SessionState:
         return sorted(terbaru.values(), key=lambda e: e["urutan"])
 
     def ringkasan_ledger(self) -> str:
-        """Checkpoint-report summary of the ledger (UPDATE-022)."""
+        """Checkpoint-report summary of the ledger (UPDATE-022):
+        uses a calm info header when every failed attempt recovered, and a
+        warning header only when unrecovered failures remain."""
         if not self.edit_gagal:
             return ""
         sukses_terakhir: dict = {}
@@ -259,15 +261,22 @@ class SessionState:
             if entri["urutan"] > sukses_terakhir.get(path, -1):
                 sukses_terakhir[path] = entri["urutan"]
         baris = []
+        ada_belum_pulih = False
         for entri in sorted(self.edit_gagal, key=lambda e: e["urutan"]):
             pulih = sukses_terakhir.get(entri["path"], -1) > entri["urutan"]
+            if not pulih:
+                ada_belum_pulih = True
             tanda = (
                 "RECOVERED (a later attempt succeeded)" if pulih else "NEVER SUCCEEDED"
             )
-            baris.append(f"- `{entri['path']}` — {entri['alasan']} [{tanda}]")
-        return "\n\n**⚠️ EDIT LEDGER — failed edit attempts this turn:**\n" + "\n".join(
-            baris
+            alasan = str(entri["alasan"]).split("[MARKDOWN EDIT REDIRECT]")[0].split("[HARD REDIRECT")[0].strip()
+            baris.append(f"- `{entri['path']}` — {alasan} [{tanda}]")
+        header = (
+            "\n\n**⚠️ EDIT LEDGER — failed edit attempts this turn:**\n"
+            if ada_belum_pulih
+            else "\n\n**ℹ️ EDIT LEDGER — recovered edit attempts this turn:**\n"
         )
+        return header + "\n".join(baris)
 
     def tambah_notice(self, notice: str) -> None:
         """Queue a system notice to be flushed after the tool results are stored."""
