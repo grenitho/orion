@@ -1,5 +1,13 @@
 # Change Log
 
+## [0.5.5] - 2026-12-15
+
+### Fixed & Improved
+- **Auto-Recovery for Failed Edits**: Orion now automatically detects unrecovered `edit_file` failures before closing a turn and shifts strategy instead of leaving edits silently unapplied.
+- **Bounded File Reads (`read_file`)**: Large files (>180 lines) now return numbered head/tail previews with explicit line-range guidance, eliminating `SEARCH block not found` guesses from truncated reads.
+- **Hard Redirect & Markdown Protection**: Repeated `edit_file` failures on the same file redirect Orion to create modular standalone files (`write_file`), and Markdown status files are updated cleanly via `read_file` + `write_file`.
+- **Cleaner User-Facing Responses**: Internal verification debt telemetry no longer leaks into end-of-turn messages, and sub-agent reliability defaults are hardened.
+
 All notable changes to the Orion extension are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
