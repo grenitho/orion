@@ -86,6 +86,10 @@ def _ui_berubah_dan_referensi(state, project_path) -> list:
         refs = sorted(os.listdir(dirr))
     except OSError:
         return []
+    if getattr(state, "ada_chat_sesi", False):
+        aktif = getattr(state, "lampiran_sesi_aktif", set()) or set()
+        pesan_turn = getattr(state, "permintaan_turn_ini", "") or ""
+        refs = [r for r in refs if r in aktif or r in pesan_turn]
     return refs
 
 

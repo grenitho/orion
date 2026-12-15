@@ -77,6 +77,13 @@ async def chat_with_orion(request: ChatRequest):
             sess_ctx.touch()
             state = sess_ctx.state
             state.reset_per_turn()
+            state.ada_chat_sesi = True
+            if request.attachments:
+                from app.services.attachments import _normalkan, nama_aman_referensi
+                for _item in request.attachments:
+                    _norm = _normalkan(_item)
+                    if _norm and _norm.get("nama"):
+                        state.lampiran_sesi_aktif.add(nama_aman_referensi(_norm["nama"]))
             state.pending_image = (
                 _content_parts if isinstance(_content_parts, list) else None
             )

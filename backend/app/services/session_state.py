@@ -88,6 +88,8 @@ class SessionState:
     saran_count: int = 0
     fakta_persistensi_disampaikan: bool = False
     lampiran_dibaca_turn_ini: set = field(default_factory=set)
+    lampiran_sesi_aktif: set = field(default_factory=set)
+    ada_chat_sesi: bool = False
     nudge_referensi: int = 0
     gaya_diperiksa_turn_ini: bool = False
     nudge_gaya: int = 0

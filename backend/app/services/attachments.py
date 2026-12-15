@@ -200,6 +200,26 @@ def _ekstrak_dokumen(nama: str, ekstensi: str, mentah: bytes) -> tuple[str | Non
     return None, str(payload)
 
 
+def nama_aman_referensi(nama: str) -> str:
+    aman = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(nama))[:80]
+    return aman or "lampiran.txt"
+
+
+def _bersihkan_gambar_basi(dirr: str, maks_umur_detik: int = 86400) -> None:
+    import time
+    batas = time.time() - maks_umur_detik
+    eks_gambar = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"}
+    try:
+        for fn in os.listdir(dirr):
+            if os.path.splitext(fn)[1].lower() not in eks_gambar:
+                continue
+            fp = os.path.join(dirr, fn)
+            if os.path.isfile(fp) and os.path.getmtime(fp) < batas:
+                os.remove(fp)
+    except OSError:
+        pass
+
+
 def _simpan_referensi(project_path: str | None, nama: str, mentah: bytes):
     """UPDATE-025 commit 11 (owner incident: invoiceflow.html "not on
     disk" two turns after attaching it): attachments used to die with
@@ -214,9 +234,8 @@ def _simpan_referensi(project_path: str | None, nama: str, mentah: bytes):
     try:
         dirr = os.path.join(project_path, ".orion", "attachments")
         os.makedirs(dirr, exist_ok=True)
-        aman = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(nama))[:80]
-        if not aman:
-            aman = "lampiran.txt"
+        _bersihkan_gambar_basi(dirr)
+        aman = nama_aman_referensi(nama)
         with open(os.path.join(dirr, aman), "wb") as fh:
             fh.write(mentah)
         return f".orion/attachments/{aman}"
