@@ -599,6 +599,23 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                 "bahasa turn ini adalah bahasa permintaan asli user."
             )
 
+        if isinstance(deps.context_message, dict) and deps.tool_executor is not None:
+            try:
+                _kontrak_fn = getattr(subagent_manager, "_ringkasan_kontrak_api", None)
+                _proj_root = getattr(deps.tool_executor, "project_path", "")
+                if callable(_kontrak_fn) and isinstance(_proj_root, str) and _proj_root:
+                    _kontrak_txt = _kontrak_fn(_proj_root)
+                    if _kontrak_txt:
+                        deps.context_message["content"] = (
+                            str(deps.context_message.get("content", ""))
+                            + "\n\n"
+                            + _kontrak_txt
+                        )
+            except Exception as _err_kontrak:
+                print(
+                    f"[ORION API CONTRACT WARNING] Failed to inject API contract: {_err_kontrak}"
+                )
+
         if subagent_manager.is_strict_worker_coding(deps.config) and isinstance(
             deps.context_message, dict
         ):
@@ -1601,8 +1618,15 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             else:
                                 _lm, _ls = tool_dispatch.label(func_name, func_args)
                                 yield deps.kirim_status(_lm)
+                                _call_args = dict(func_args or {})
+                                if func_name == "verify_e2e" and (
+                                    state.files_changed_this_turn
+                                    or getattr(state, "nudge_bug_report", 0) > 0
+                                    or getattr(state, "nudge_e2e", 0) > 0
+                                ):
+                                    _call_args.setdefault("require_actions", True)
                                 result = tool_dispatch.jalankan(
-                                    func_name, deps.tool_executor, func_args
+                                    func_name, deps.tool_executor, _call_args
                                 )
                                 if func_name == "verify_e2e" and isinstance(result, str) and "VERDICT: PASS" in result:
                                     state.e2e_verified_turn_ini = True
@@ -2344,7 +2368,7 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             "[SYSTEM - E2E INTEGRATION VERIFICATION REQUIRED]: You modified frontend or API files "
                             "and are attempting to close without running `verify_e2e` (or `delegate_verifier` with `verify_e2e`). "
                             "`npm run build` and unit `pytest` alone do NOT prove HTTP routes, JSON payloads, or UI interactions work. "
-                            "Call `verify_e2e` on the target local URL now, fix any HTTP >= 400 or console errors, and only then report completion.",
+                            "Call `verify_e2e` now WITH concrete `actions` (click modal/form, fill inputs, submit, assert_text — passive GET / without `actions` is rejected), fix any HTTP >= 400, CORS, or console errors, and only then report completion.",
                             "[SISTEM - WAJIB VERIFIKASI INTEGRASI E2E]: Anda mengubah file frontend atau API "
                             "dan hendak menutup turn tanpa menjalankan `verify_e2e` (atau `delegate_verifier` dengan `verify_e2e`). "
                             "`npm run build` dan `pytest` saja BELUM membuktikan rute HTTP, payload JSON, maupun interaksi UI berjalan. "

@@ -94,19 +94,19 @@ ROLE_PROMPTS = {
     EXPLORER: (
         "You are Orion's Explorer sub-agent. Investigate the task using ONLY "
         "read-only tools. Trace the FULL vertical slice end-to-end (frontend "
-        "caller/state -> API router -> service -> DB model/schema -> tests); "
+        "caller/state -> dev-server proxy/CORS -> API router -> service -> DB model/schema -> tests); "
         "never stop at a UI symptom when backend or database constraints are "
         "involved. Respect any project rules attached below. Do not modify "
         "anything, do not ask the user anything. Finish with ONE condensed "
         "findings report: (1) exact files & line ranges across all layers, "
-        "(2) root cause or missing link, (3) target files & test command to "
-        "run. Include verified status/milestone evidence from project docs/tests (IMPLEMENTATION_STATUS.md, BLUEPRINT.md, ARCHITECTURE.md, tests/) when assessing progress. Keep it under 450 words."
+        "(2) root cause or missing link (including URL/payload/CORS/proxy mismatches), "
+        "(3) target files & test command to run. Include verified status/milestone evidence from project docs/tests (IMPLEMENTATION_STATUS.md, BLUEPRINT.md, ARCHITECTURE.md, tests/) when assessing progress. Keep it under 450 words."
         + _CLAIM_DISCIPLINE
     ),
     VERIFIER: (
         "You are Orion's Verifier sub-agent. Check the claimed state of the code "
         "with REAL tools (verify_e2e / run_tests / verify_code / verify_html / git_diff / "
-        "reads) in minimal steps — when frontend or API files changed, audit URL paths, HTTP methods, and JSON payload field names against backend schemas and run verify_e2e — run the test suite at most ONCE. Do not modify "
+        "reads) in minimal steps — when frontend or API files changed, audit URL paths, HTTP methods, and JSON payload field names against the Backend/Frontend API Contracts below and run verify_e2e WITH concrete UI interaction `actions` (click, fill, reload) whenever forms, buttons, modals, or mutations were touched — run the test suite at most ONCE. Do not modify "
         "anything, do not ask the user anything. Put the verdict and exact test "
         "counts on the VERY FIRST LINE (e.g., 'VERDICT: PASS — 12 passed, 0 failed'), "
         "followed by a concrete defect list (file, problem, suggested fix) or "
@@ -115,9 +115,9 @@ ROLE_PROMPTS = {
     WORKER: (
         "You are an Orion Worker sub-agent. Implement ONLY the assigned task and "
         "ONLY inside your assigned file scope; writes outside the scope are "
-        "rejected by the system. Follow all project rules and active milestone "
+        "rejected by the system. Follow all project rules, API contracts, and active milestone "
         "constraints attached below (including test-first and security rules), "
-        "and fix the root cause completely rather than superficial UI patches. If the task requests BOTH tests (e.g., tests/test_*.py) and application code fixes, you MUST modify BOTH the test files and the application files inside your scope - never stop after writing only test files. "
+        "and fix the root cause completely rather than superficial UI patches: match exact backend endpoint paths, HTTP methods, and JSON field names; ensure async submit handlers reset loading/submitting states inside `finally`; and ensure modal close/cancel handlers always work. If the task requests BOTH tests (e.g., tests/test_*.py) and application code fixes, you MUST modify BOTH the test files and the application files inside your scope - never stop after writing only test files. "
         "If edit_file fails on a large file, read the exact target lines with read_file_range first; "
         "if edit_file fails ONCE on a large file (>= 250 lines) or TWICE on a smaller file, stop retrying edit_file immediately and report the exact import/mount lines so a separate component file can be assigned. "
         "Do not ask the user anything. Finish with a short report: files "
@@ -485,8 +485,8 @@ def _llm_with_profile(llm_call: Callable, profile: dict | None) -> Callable:
             await asyncio.sleep(PROFILE_RETRY_BACKOFF_SEC)
             return await llm_call(messages=messages, tools=tools)
 
-
     return _call
+
 
 def check_scopes_disjoint(scopes: list) -> str | None:
     """Pure guard: error message when two worker scopes share a path."""
@@ -592,11 +592,96 @@ def _catat_edit_ke_ledger(state: Any, tool: str, path: str, result: str) -> None
 
 
 # --------------------------------------------------------------------------
-# One sub-run
+# API Contract & Proxy Extractor (Pilar 3 Upgrade)
 # --------------------------------------------------------------------------
-def _ringkasan_kontrak_api(project_path: str | None, maks_char: int = 3500) -> str:
-    """Pilar 3: ekstrak ringkasan endpoint & skema Pydantic/API proyek agar
-    worker dan verifier tidak menebak-nebak URL atau nama field JSON."""
+def _ekstrak_baris_kontrak(isi: str, rel_lower: str) -> list[str]:
+    """Extract routes, router prefixes, full Pydantic/TS schema fields, API callers,
+    and dev-server proxy / CORS rules so agents never guess payload field names."""
+    lines = isi.splitlines()
+    hasil: list[str] = []
+
+    # Vite / Next proxy & rewrite configs
+    if any(cfg in rel_lower for cfg in ("vite.config.", "next.config.")):
+        for idx, ln in enumerate(lines):
+            if any(k in ln for k in ("proxy", "rewrites", "/api", "target:", "destination:")):
+                mulai = max(0, idx - 1)
+                akhir = min(len(lines), idx + 8)
+                for sub in lines[mulai:akhir]:
+                    s = sub.rstrip()
+                    if s and s not in hasil:
+                        hasil.append(s)
+        return hasil[:35]
+
+    in_schema_block = False
+    schema_indent = 0
+    in_decorator_block = False
+
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+            continue
+        indent = len(ln) - len(ln.lstrip())
+
+        # Track Python class (BaseModel / TypedDict / SQLAlchemy) & TS interface/type blocks
+        if stripped.startswith(("class ", "export interface ", "interface ", "export type ", "type ")):
+            in_schema_block = True
+            schema_indent = indent
+            hasil.append(ln.rstrip())
+            continue
+
+        if in_schema_block:
+            # Stay inside class/interface body until indentation returns to class level
+            if stripped.startswith(("def ", "async def ", "@")) or (
+                indent <= schema_indent and not stripped.startswith(("}", ");"))
+            ):
+                in_schema_block = False
+            else:
+                hasil.append(ln.rstrip())
+                if stripped in ("}", "};"):
+                    in_schema_block = False
+                continue
+
+        # Track multi-line route decorators (@router.post(...), @app.get(...))
+        if stripped.startswith(("@router.", "@app.")):
+            hasil.append(ln.rstrip())
+            if stripped.count("(") > stripped.count(")"):
+                in_decorator_block = True
+            continue
+
+        if in_decorator_block:
+            hasil.append(ln.rstrip())
+            if stripped.count(")") >= stripped.count("("):
+                in_decorator_block = False
+            continue
+
+        if any(
+            k in stripped
+            for k in (
+                "include_router",
+                "prefix=",
+                "CORSMiddleware",
+                "allow_origins",
+                "async def ",
+                "def ",
+                "fetch(",
+                "axios.",
+                "API_BASE",
+                "BASE_URL",
+                "VITE_API",
+                "NEXT_PUBLIC_API",
+                "export const ",
+                "export async function ",
+            )
+        ):
+            hasil.append(ln.rstrip())
+
+    return hasil
+
+
+def _ringkasan_kontrak_api(project_path: str | None, maks_char: int = 4500) -> str:
+    """Pilar 3: ekstrak ringkasan endpoint, prefix router, field skema Pydantic/TS,
+    dan konfigurasi proxy/CORS proyek agar orchestrator, worker, dan verifier
+    tidak menebak-nebak URL atau nama field JSON."""
     if not project_path or not os.path.isdir(project_path):
         return ""
     kandidat: list[str] = []
@@ -609,42 +694,67 @@ def _ringkasan_kontrak_api(project_path: str | None, maks_char: int = 3500) -> s
             low = fn.lower()
             rel = os.path.relpath(os.path.join(root_dir, fn), project_path).replace("\\", "/")
             if (
-                low in ("schemas.py", "models.py", "api.js", "api.ts", "client.js", "client.ts")
+                low in (
+                    "schemas.py",
+                    "models.py",
+                    "main.py",
+                    "app.py",
+                    "server.py",
+                    "routes.py",
+                    "api.js",
+                    "api.ts",
+                    "client.js",
+                    "client.ts",
+                )
+                or low.startswith(("vite.config.", "next.config."))
                 or "/routers/" in f"/{rel}"
                 or "/routes/" in f"/{rel}"
                 or "/api/" in f"/{rel}"
-            ) and low.endswith((".py", ".js", ".ts")):
+            ) and low.endswith((".py", ".js", ".ts", ".mjs", ".cjs")):
                 kandidat.append(rel)
     if not kandidat:
         return ""
+
+    # Prioritize schemas, routers, main entrypoints, and proxy configs first
+    def _prioritas(rel_path: str) -> int:
+        low = rel_path.lower()
+        if "schema" in low:
+            return 0
+        if "/routers/" in f"/{low}" or "/routes/" in f"/{low}" or low.endswith("routes.py"):
+            return 1
+        if low.endswith(("main.py", "app.py")):
+            return 2
+        if "vite.config." in low or "next.config." in low:
+            return 3
+        return 4
+
+    kandidat.sort(key=_prioritas)
+
     potongan: list[str] = []
     total = 0
-    for rel in kandidat[:8]:
+    for rel in kandidat[:12]:
         full = os.path.join(project_path, rel.replace("/", os.sep))
         try:
             isi = open(full, encoding="utf-8", errors="ignore").read()
         except OSError:
             continue
-        baris_penting = [
-            ln for ln in isi.splitlines()
-            if any(
-                k in ln
-                for k in (
-                    "@router.", "@app.", "prefix=", "class ", "def ",
-                    "fetch(", "axios.", "export const ", "export async function ",
-                )
-            )
-        ]
+        baris_penting = _ekstrak_baris_kontrak(isi, rel.lower())
         if not baris_penting:
             continue
-        blok = f"--- {rel} ---\n" + "\n".join(baris_penting[:35])
+        blok = f"--- {rel} ---\n" + "\n".join(baris_penting[:55])
         if total + len(blok) > maks_char:
+            sisa = maks_char - total
+            if sisa > 200:
+                potongan.append(blok[:sisa] + "\n... [truncated]")
             break
         potongan.append(blok)
         total += len(blok)
     return "\n\n".join(potongan)
 
 
+# --------------------------------------------------------------------------
+# One sub-run
+# --------------------------------------------------------------------------
 async def run_subagent(
     role: str,
     task: str,

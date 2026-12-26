@@ -972,6 +972,45 @@ class ToolExecutor:
             except Exception:
                 pass
 
+    def _deteksi_port_frontend(self) -> int:
+        import json
+        import os
+        import re
+        root = self.project_path
+        for rel_cfg in (
+            "frontend/vite.config.ts",
+            "frontend/vite.config.js",
+            "frontend/vite.config.mjs",
+            "vite.config.ts",
+            "vite.config.js",
+            "vite.config.mjs",
+        ):
+            full_cfg = os.path.join(root, rel_cfg.replace("/", os.sep))
+            if os.path.isfile(full_cfg):
+                try:
+                    raw = open(full_cfg, encoding="utf-8", errors="replace").read()
+                    m = re.search(r"\bport\s*:\s*(\d{2,5})", raw)
+                    return int(m.group(1)) if m else 5173
+                except Exception:
+                    return 5173
+
+        for rel_pkg in ("frontend/package.json", "package.json"):
+            full_pkg = os.path.join(root, rel_pkg.replace("/", os.sep))
+            if os.path.isfile(full_pkg):
+                try:
+                    data = json.loads(open(full_pkg, encoding="utf-8").read())
+                    scripts = data.get("scripts") or {}
+                    dev_cmd = str(scripts.get("dev") or scripts.get("start") or "")
+                    m_port = re.search(r"(?:--port|-p)\s+(\d{2,5})", dev_cmd)
+                    if m_port:
+                        return int(m_port.group(1))
+                    deps = {**(data.get("dependencies") or {}), **(data.get("devDependencies") or {})}
+                    if "vite" in deps or "vite" in dev_cmd:
+                        return 5173
+                except Exception:
+                    pass
+        return 3000
+
     def _deteksi_perintah_server(self) -> tuple[str, str]:
         import json
         import os
@@ -1008,73 +1047,121 @@ class ToolExecutor:
 
     def verify_e2e(
         self,
-        url: str = "http://127.0.0.1:3000",
+        url: str = "",
         actions: list | None = None,
         backend_cmd: str = "",
         frontend_cmd: str = "",
         startup_timeout: int = 20,
+        require_actions: bool = False,
     ) -> str:
-        """Run a self-contained Playwright E2E smoke check against a live or
+        """Run a self-contained Playwright E2E check against a live or
         ephemeral local server, intercepting console errors, uncaught page
-        errors, and HTTP >= 400 API responses."""
+        errors, network/CORS failures, and HTTP >= 400 API responses."""
         import os
         import subprocess
+        import tempfile
         import time
 
-        target_url = (url or "http://127.0.0.1:3000").strip()
-        if target_url.startswith("http://localhost"):
-            target_url_probe = target_url.replace("http://localhost", "http://127.0.0.1", 1)
+        valid_actions = [
+            step for step in (actions or [])
+            if isinstance(step, dict) and str(step.get("action") or "").strip()
+        ]
+        if require_actions and not valid_actions:
+            return (
+                "VERDICT: FAIL — verify_e2e rejected passive GET / check because "
+                "UI/API files changed or a runtime bug was reported. Provide concrete "
+                "UI `actions` (e.g. click button/modal, fill inputs, submit, assert_text) "
+                "so the actual user flow and API POST/PUT requests are tested."
+            )
+
+        detected_fe_port = self._deteksi_port_frontend()
+        raw_url = (url or "").strip()
+        if not raw_url:
+            raw_url = f"http://127.0.0.1:{detected_fe_port}"
+        elif raw_url in ("http://127.0.0.1:3000", "http://localhost:3000") and detected_fe_port != 3000:
+            if not self._port_terbuka("http://127.0.0.1:3000"):
+                raw_url = f"http://127.0.0.1:{detected_fe_port}"
+
+        if raw_url.startswith("http://localhost"):
+            target_url_probe = raw_url.replace("http://localhost", "http://127.0.0.1", 1)
         else:
-            target_url_probe = target_url
+            target_url_probe = raw_url
 
         procs = []
+        log_files = []
         started_ephemeral = []
         try:
-            if not self._port_terbuka(target_url_probe):
-                auto_be, auto_fe = self._deteksi_perintah_server()
-                be_to_run = (backend_cmd or "").strip() or auto_be
-                fe_to_run = (frontend_cmd or "").strip() or auto_fe
+            auto_be, auto_fe = self._deteksi_perintah_server()
+            be_to_run = (backend_cmd or "").strip() or auto_be
+            fe_to_run = (frontend_cmd or "").strip() or auto_fe
 
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-                popen_kw = {
-                    "shell": True,
-                    "stdout": subprocess.DEVNULL,
-                    "stderr": subprocess.DEVNULL,
-                }
-                if os.name == "nt":
-                    popen_kw["creationflags"] = creation_flags
-                else:
-                    popen_kw["start_new_session"] = True
+            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+            base_popen_kw = {"shell": True}
+            if os.name == "nt":
+                base_popen_kw["creationflags"] = creation_flags
+            else:
+                base_popen_kw["start_new_session"] = True
 
-                if be_to_run and not self._port_terbuka("http://127.0.0.1:8000"):
-                    be_cwd = (
-                        os.path.join(self.project_path, "backend")
-                        if os.path.isdir(os.path.join(self.project_path, "backend"))
-                        else self.project_path
-                    )
-                    procs.append(subprocess.Popen(be_to_run, cwd=be_cwd, **popen_kw))
-                    started_ephemeral.append(f"backend ({be_to_run})")
+            need_be = bool(be_to_run) and not self._port_terbuka("http://127.0.0.1:8000")
+            need_fe = not self._port_terbuka(target_url_probe)
 
-                if fe_to_run:
-                    fe_cwd = (
-                        os.path.join(self.project_path, "frontend")
-                        if os.path.isdir(os.path.join(self.project_path, "frontend"))
-                        else self.project_path
-                    )
-                    procs.append(subprocess.Popen(fe_to_run, cwd=fe_cwd, **popen_kw))
-                    started_ephemeral.append(f"frontend ({fe_to_run})")
+            if need_be:
+                be_log = tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8", errors="replace", delete=False)
+                log_files.append(("backend", be_log))
+                be_cwd = (
+                    os.path.join(self.project_path, "backend")
+                    if os.path.isdir(os.path.join(self.project_path, "backend"))
+                    else self.project_path
+                )
+                procs.append(subprocess.Popen(be_to_run, cwd=be_cwd, stdout=be_log, stderr=subprocess.STDOUT, **base_popen_kw))
+                started_ephemeral.append(f"backend ({be_to_run})")
 
+            if need_fe and fe_to_run:
+                fe_log = tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8", errors="replace", delete=False)
+                log_files.append(("frontend", fe_log))
+                fe_cwd = (
+                    os.path.join(self.project_path, "frontend")
+                    if os.path.isdir(os.path.join(self.project_path, "frontend"))
+                    else self.project_path
+                )
+                procs.append(subprocess.Popen(fe_to_run, cwd=fe_cwd, stdout=fe_log, stderr=subprocess.STDOUT, **base_popen_kw))
+                started_ephemeral.append(f"frontend ({fe_to_run})")
+
+            if need_be or need_fe:
                 deadline = time.time() + max(5, min(60, int(startup_timeout or 20)))
                 while time.time() < deadline:
-                    if self._port_terbuka(target_url_probe, timeout=0.5):
+                    fe_ready = self._port_terbuka(target_url_probe, timeout=0.4)
+                    be_ready = (not need_be) or self._port_terbuka("http://127.0.0.1:8000", timeout=0.4)
+                    if fe_ready and be_ready:
                         break
                     time.sleep(0.5)
 
+            def _ambil_log_boot() -> str:
+                snippets = []
+                for lbl, lf in log_files:
+                    try:
+                        lf.flush()
+                        lf.seek(0)
+                        isi = lf.read().strip()
+                        if isi:
+                            snippets.append(f"[{lbl} log]: {isi[-600:]}")
+                    except Exception:
+                        pass
+                return ("\n" + "\n".join(snippets)) if snippets else ""
+
+            if need_be and not self._port_terbuka("http://127.0.0.1:8000", timeout=0.8):
+                return (
+                    f"VERDICT: FAIL — Backend server (127.0.0.1:8000) failed to boot "
+                    f"(attempted: {be_to_run}). Fix backend startup error first."
+                    + _ambil_log_boot()
+                )
+
             if not self._port_terbuka(target_url_probe, timeout=1.0):
                 return (
-                    f"VERDICT: FAIL — Target server {target_url} unreachable after waiting "
-                    f"(ephemeral attempted: {started_ephemeral or 'none'}). "
+                    f"VERDICT: FAIL — Target frontend server {target_url_probe} unreachable after waiting "
+                    f"(detected port={detected_fe_port}, ephemeral attempted: {started_ephemeral or 'none'}). "
                     "Provide explicit backend_cmd / frontend_cmd or verify server port."
+                    + _ambil_log_boot()
                 )
 
             try:
@@ -1101,6 +1188,13 @@ class ToolExecutor:
                 )
                 page.on("pageerror", lambda err: page_errors.append(str(err)[:300]))
 
+                def _on_request_failed(req):
+                    try:
+                        failure = req.failure or "network/CORS request failed"
+                        http_errors.append(f"FAILED {req.method} {req.url} ({failure})")
+                    except Exception:
+                        pass
+
                 def _on_response(resp):
                     try:
                         st = resp.status
@@ -1113,13 +1207,12 @@ class ToolExecutor:
                     except Exception:
                         pass
 
+                page.on("requestfailed", _on_request_failed)
                 page.on("response", _on_response)
                 page.goto(target_url_probe, wait_until="networkidle", timeout=20000)
                 action_logs.append(f"goto {target_url_probe} -> title={page.title()!r}")
 
-                for step in actions or []:
-                    if not isinstance(step, dict):
-                        continue
+                for step in valid_actions:
                     act = str(step.get("action") or "").lower().strip()
                     sel = str(step.get("selector") or "")
                     val = str(step.get("value") or "")
@@ -1148,7 +1241,7 @@ class ToolExecutor:
 
             defects = []
             if http_errors:
-                defects.append("HTTP >= 400 errors:\n  - " + "\n  - ".join(http_errors[:10]))
+                defects.append("HTTP >= 400 / Network / CORS errors:\n  - " + "\n  - ".join(http_errors[:10]))
             if page_errors:
                 defects.append("Uncaught page errors:\n  - " + "\n  - ".join(page_errors[:10]))
             if console_errors:
@@ -1157,7 +1250,7 @@ class ToolExecutor:
             verdict = "VERDICT: FAIL" if defects else "VERDICT: PASS"
             lines = [
                 f"{verdict} — E2E check on {target_url_probe} "
-                f"(API 2xx/3xx: {len(api_ok)}, HTTP >=400: {len(http_errors)}, "
+                f"(API 2xx/3xx: {len(api_ok)}, HTTP/Network errors: {len(http_errors)}, "
                 f"console errors: {len(console_errors)}, page errors: {len(page_errors)})",
             ]
             if started_ephemeral:
@@ -1174,6 +1267,13 @@ class ToolExecutor:
         finally:
             for proc in reversed(procs):
                 self._hentikan_proses_tree(proc)
+            for _, lf in log_files:
+                try:
+                    name = lf.name
+                    lf.close()
+                    os.unlink(name)
+                except Exception:
+                    pass
 
     # >>> END OF PATCH ORION-23a =======================================
 
