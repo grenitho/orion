@@ -267,6 +267,42 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "verify_e2e",
+            "description": (
+                "Run a real end-to-end browser & API smoke test against the running "
+                "(or auto-started ephemeral) frontend/backend server using Playwright. "
+                "Captures HTTP >= 400 API failures, console.error, uncaught page errors, "
+                "and executes optional UI actions (fill, click, reload, assert_text). "
+                "MUST be called before claiming frontend features or backend API connections work."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "Target local URL to test, e.g. 'http://127.0.0.1:3000'.",
+                    },
+                    "actions": {
+                        "type": "array",
+                        "description": "Optional list of interaction steps: {'action': 'fill'|'click'|'wait_for'|'reload'|'assert_text', 'selector': '...', 'value': '...'}.",
+                        "items": {"type": "object"},
+                    },
+                    "backend_cmd": {
+                        "type": "string",
+                        "description": "Optional backend startup command if server is not yet running.",
+                    },
+                    "frontend_cmd": {
+                        "type": "string",
+                        "description": "Optional frontend startup command if server is not yet running.",
+                    },
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "web_fetch",
             "description": (
                 "Read the CONTENTS of a URL in full and return them as clean text "

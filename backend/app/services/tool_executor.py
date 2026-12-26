@@ -937,6 +937,244 @@ class ToolExecutor:
             return err
         return code_verifier.verify_path(full, self._pilih_interpreter_python())
 
+    @staticmethod
+    def _port_terbuka(url: str, timeout: float = 1.0) -> bool:
+        import socket
+        from urllib.parse import urlparse
+        parsed = urlparse(url if "://" in url else f"http://{url}")
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _hentikan_proses_tree(proc) -> None:
+        import os
+        import signal
+        import subprocess
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=10,
+                )
+            else:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def _deteksi_perintah_server(self) -> tuple[str, str]:
+        import json
+        import os
+        root = self.project_path
+        be_cmd = ""
+        fe_cmd = ""
+
+        py_exec = self._pilih_interpreter_python()
+        for rel_main, app_target in (
+            ("backend/app/main.py", "app.main:app"),
+            ("app/main.py", "app.main:app"),
+            ("main.py", "main:app"),
+        ):
+            full_m = os.path.join(root, rel_main.replace("/", os.sep))
+            if os.path.isfile(full_m):
+                be_cmd = f'"{py_exec}" -m uvicorn {app_target} --host 127.0.0.1 --port 8000'
+                break
+
+        for rel_pkg in ("frontend/package.json", "package.json"):
+            full_pkg = os.path.join(root, rel_pkg.replace("/", os.sep))
+            if os.path.isfile(full_pkg):
+                try:
+                    data = json.loads(open(full_pkg, encoding="utf-8").read())
+                    scripts = data.get("scripts") or {}
+                    if "dev" in scripts:
+                        fe_cmd = "npm run dev"
+                    elif "start" in scripts:
+                        fe_cmd = "npm start"
+                except Exception:
+                    pass
+                if fe_cmd:
+                    break
+        return be_cmd, fe_cmd
+
+    def verify_e2e(
+        self,
+        url: str = "http://127.0.0.1:3000",
+        actions: list | None = None,
+        backend_cmd: str = "",
+        frontend_cmd: str = "",
+        startup_timeout: int = 20,
+    ) -> str:
+        """Run a self-contained Playwright E2E smoke check against a live or
+        ephemeral local server, intercepting console errors, uncaught page
+        errors, and HTTP >= 400 API responses."""
+        import os
+        import subprocess
+        import time
+
+        target_url = (url or "http://127.0.0.1:3000").strip()
+        if target_url.startswith("http://localhost"):
+            target_url_probe = target_url.replace("http://localhost", "http://127.0.0.1", 1)
+        else:
+            target_url_probe = target_url
+
+        procs = []
+        started_ephemeral = []
+        try:
+            if not self._port_terbuka(target_url_probe):
+                auto_be, auto_fe = self._deteksi_perintah_server()
+                be_to_run = (backend_cmd or "").strip() or auto_be
+                fe_to_run = (frontend_cmd or "").strip() or auto_fe
+
+                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                popen_kw = {
+                    "shell": True,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                }
+                if os.name == "nt":
+                    popen_kw["creationflags"] = creation_flags
+                else:
+                    popen_kw["start_new_session"] = True
+
+                if be_to_run and not self._port_terbuka("http://127.0.0.1:8000"):
+                    be_cwd = (
+                        os.path.join(self.project_path, "backend")
+                        if os.path.isdir(os.path.join(self.project_path, "backend"))
+                        else self.project_path
+                    )
+                    procs.append(subprocess.Popen(be_to_run, cwd=be_cwd, **popen_kw))
+                    started_ephemeral.append(f"backend ({be_to_run})")
+
+                if fe_to_run:
+                    fe_cwd = (
+                        os.path.join(self.project_path, "frontend")
+                        if os.path.isdir(os.path.join(self.project_path, "frontend"))
+                        else self.project_path
+                    )
+                    procs.append(subprocess.Popen(fe_to_run, cwd=fe_cwd, **popen_kw))
+                    started_ephemeral.append(f"frontend ({fe_to_run})")
+
+                deadline = time.time() + max(5, min(60, int(startup_timeout or 20)))
+                while time.time() < deadline:
+                    if self._port_terbuka(target_url_probe, timeout=0.5):
+                        break
+                    time.sleep(0.5)
+
+            if not self._port_terbuka(target_url_probe, timeout=1.0):
+                return (
+                    f"VERDICT: FAIL — Target server {target_url} unreachable after waiting "
+                    f"(ephemeral attempted: {started_ephemeral or 'none'}). "
+                    "Provide explicit backend_cmd / frontend_cmd or verify server port."
+                )
+
+            try:
+                from playwright.sync_api import sync_playwright
+            except Exception as exc:
+                return f"VERDICT: FAIL — Playwright Python unavailable: {exc}"
+
+            console_errors: list[str] = []
+            page_errors: list[str] = []
+            http_errors: list[str] = []
+            api_ok: list[str] = []
+            action_logs: list[str] = []
+
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                context = browser.new_context()
+                page = context.new_page()
+
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text[:300])
+                    if msg.type == "error"
+                    else None,
+                )
+                page.on("pageerror", lambda err: page_errors.append(str(err)[:300]))
+
+                def _on_response(resp):
+                    try:
+                        st = resp.status
+                        r_url = resp.url
+                        rtype = resp.request.resource_type
+                        if st >= 400:
+                            http_errors.append(f"{st} {resp.request.method} {r_url}")
+                        elif rtype in ("fetch", "xhr"):
+                            api_ok.append(f"{st} {resp.request.method} {r_url}")
+                    except Exception:
+                        pass
+
+                page.on("response", _on_response)
+                page.goto(target_url_probe, wait_until="networkidle", timeout=20000)
+                action_logs.append(f"goto {target_url_probe} -> title={page.title()!r}")
+
+                for step in actions or []:
+                    if not isinstance(step, dict):
+                        continue
+                    act = str(step.get("action") or "").lower().strip()
+                    sel = str(step.get("selector") or "")
+                    val = str(step.get("value") or "")
+                    if act == "fill" and sel:
+                        page.fill(sel, val, timeout=8000)
+                        action_logs.append(f"fill {sel}")
+                    elif act == "click" and sel:
+                        page.click(sel, timeout=8000)
+                        page.wait_for_timeout(600)
+                        action_logs.append(f"click {sel}")
+                    elif act == "wait_for" and sel:
+                        page.wait_for_selector(sel, timeout=10000)
+                        action_logs.append(f"wait_for {sel}")
+                    elif act == "reload":
+                        page.reload(wait_until="networkidle", timeout=15000)
+                        action_logs.append("reload")
+                    elif act == "assert_text" and val:
+                        body_txt = page.inner_text("body")
+                        if val not in body_txt:
+                            http_errors.append(f"ASSERT_TEXT_MISSING: {val!r} not found in DOM")
+                        else:
+                            action_logs.append(f"assert_text {val!r} OK")
+
+                page.wait_for_timeout(500)
+                browser.close()
+
+            defects = []
+            if http_errors:
+                defects.append("HTTP >= 400 errors:\n  - " + "\n  - ".join(http_errors[:10]))
+            if page_errors:
+                defects.append("Uncaught page errors:\n  - " + "\n  - ".join(page_errors[:10]))
+            if console_errors:
+                defects.append("Console errors:\n  - " + "\n  - ".join(console_errors[:10]))
+
+            verdict = "VERDICT: FAIL" if defects else "VERDICT: PASS"
+            lines = [
+                f"{verdict} — E2E check on {target_url_probe} "
+                f"(API 2xx/3xx: {len(api_ok)}, HTTP >=400: {len(http_errors)}, "
+                f"console errors: {len(console_errors)}, page errors: {len(page_errors)})",
+            ]
+            if started_ephemeral:
+                lines.append("Ephemeral servers started & cleaned up: " + ", ".join(started_ephemeral))
+            if action_logs:
+                lines.append("Steps: " + " -> ".join(action_logs))
+            if api_ok:
+                lines.append("Successful XHR/Fetch calls:\n  - " + "\n  - ".join(api_ok[:10]))
+            if defects:
+                lines.extend(defects)
+            return "\n".join(lines)
+        except Exception as exc:
+            return f"VERDICT: FAIL — verify_e2e exception: {type(exc).__name__}: {exc}"
+        finally:
+            for proc in reversed(procs):
+                self._hentikan_proses_tree(proc)
+
     # >>> END OF PATCH ORION-23a =======================================
 
     # >>> PATCH ORION-26a ================================================

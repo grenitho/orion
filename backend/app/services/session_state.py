@@ -92,6 +92,8 @@ class SessionState:
     ada_chat_sesi: bool = False
     nudge_referensi: int = 0
     gaya_diperiksa_turn_ini: bool = False
+    e2e_verified_turn_ini: bool = False
+    nudge_e2e: int = 0
     nudge_gaya: int = 0
     tantang_klaim_visual: int = 0
     tantang_klaim_implementasi: int = 0
@@ -299,6 +301,8 @@ class SessionState:
         self.lampiran_dibaca_turn_ini = set()
         self.nudge_referensi = 0
         self.gaya_diperiksa_turn_ini = False
+        self.e2e_verified_turn_ini = False
+        self.nudge_e2e = 0
         self.nudge_gaya = 0
         self.tantang_klaim_visual = 0
         self.tantang_klaim_implementasi = 0

@@ -68,6 +68,7 @@ READ_TOOLS = frozenset(
 VERIFY_TOOLS = READ_TOOLS | {
     "verify_code",
     "verify_html",
+    "verify_e2e",
     "run_tests",
     "git_diff",
     "git_status",
@@ -104,8 +105,8 @@ ROLE_PROMPTS = {
     ),
     VERIFIER: (
         "You are Orion's Verifier sub-agent. Check the claimed state of the code "
-        "with REAL tools (run_tests / verify_code / verify_html / git_diff / "
-        "reads) in minimal steps — run the test suite at most ONCE. Do not modify "
+        "with REAL tools (verify_e2e / run_tests / verify_code / verify_html / git_diff / "
+        "reads) in minimal steps — when frontend or API files changed, audit URL paths, HTTP methods, and JSON payload field names against backend schemas and run verify_e2e — run the test suite at most ONCE. Do not modify "
         "anything, do not ask the user anything. Put the verdict and exact test "
         "counts on the VERY FIRST LINE (e.g., 'VERDICT: PASS — 12 passed, 0 failed'), "
         "followed by a concrete defect list (file, problem, suggested fix) or "
@@ -593,6 +594,57 @@ def _catat_edit_ke_ledger(state: Any, tool: str, path: str, result: str) -> None
 # --------------------------------------------------------------------------
 # One sub-run
 # --------------------------------------------------------------------------
+def _ringkasan_kontrak_api(project_path: str | None, maks_char: int = 3500) -> str:
+    """Pilar 3: ekstrak ringkasan endpoint & skema Pydantic/API proyek agar
+    worker dan verifier tidak menebak-nebak URL atau nama field JSON."""
+    if not project_path or not os.path.isdir(project_path):
+        return ""
+    kandidat: list[str] = []
+    for root_dir, dirs, files in os.walk(project_path):
+        dirs[:] = [
+            d for d in dirs
+            if d not in ("node_modules", ".git", ".venv", "venv", "__pycache__", ".orion", "dist", "build")
+        ]
+        for fn in sorted(files):
+            low = fn.lower()
+            rel = os.path.relpath(os.path.join(root_dir, fn), project_path).replace("\\", "/")
+            if (
+                low in ("schemas.py", "models.py", "api.js", "api.ts", "client.js", "client.ts")
+                or "/routers/" in f"/{rel}"
+                or "/routes/" in f"/{rel}"
+                or "/api/" in f"/{rel}"
+            ) and low.endswith((".py", ".js", ".ts")):
+                kandidat.append(rel)
+    if not kandidat:
+        return ""
+    potongan: list[str] = []
+    total = 0
+    for rel in kandidat[:8]:
+        full = os.path.join(project_path, rel.replace("/", os.sep))
+        try:
+            isi = open(full, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        baris_penting = [
+            ln for ln in isi.splitlines()
+            if any(
+                k in ln
+                for k in (
+                    "@router.", "@app.", "prefix=", "class ", "def ",
+                    "fetch(", "axios.", "export const ", "export async function ",
+                )
+            )
+        ]
+        if not baris_penting:
+            continue
+        blok = f"--- {rel} ---\n" + "\n".join(baris_penting[:35])
+        if total + len(blok) > maks_char:
+            break
+        potongan.append(blok)
+        total += len(blok)
+    return "\n\n".join(potongan)
+
+
 async def run_subagent(
     role: str,
     task: str,
@@ -623,6 +675,13 @@ async def run_subagent(
                 "\n\nProject rules & active milestone status (follow strictly):\n"
                 + konstitusi
             )
+        if role in (WORKER, VERIFIER):
+            kontrak_api = _ringkasan_kontrak_api(proj_path)
+            if kontrak_api:
+                head += (
+                    "\n\nBackend/Frontend API Contracts (match exact routes, HTTP methods, and JSON fields):\n"
+                    + kontrak_api
+                )
     if project_map:
         head += f"\n\nProject structure:\n{project_map[:6000]}"
     ctx.add("system", head)
@@ -767,6 +826,8 @@ async def run_subagent(
                             )
                         else:
                             result = str(method(**args))
+                            if name == "verify_e2e" and "VERDICT: PASS" in result and state is not None:
+                                state.e2e_verified_turn_ini = True
                             if name in ("write_file", "edit_file"):
                                 _catat_edit_ke_ledger(
                                     state,

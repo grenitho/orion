@@ -300,6 +300,26 @@ def _browser_hasil_sukses(result) -> bool:
     return not any(sig in low for sig in _BROWSER_ERR_SIGNATURES)
 
 
+def _perlu_nudge_e2e(state) -> bool:
+    """Pilar 2: tantang penutupan turn pada sesi live /chat jika file frontend
+    atau API berubah namun belum ada bukti verify_e2e yang lulus."""
+    if not getattr(state, "ada_chat_sesi", False):
+        return False
+    if getattr(state, "e2e_verified_turn_ini", False):
+        return False
+    if getattr(state, "nudge_e2e", 0) >= 1:
+        return False
+    berubah = getattr(state, "files_changed_this_turn", []) or []
+    if not berubah:
+        return False
+    ekstensi_integrasi = (".jsx", ".tsx", ".vue", ".html", ".js", ".ts")
+    for item in berubah:
+        low = str(item).lower()
+        if any(ext in low for ext in ekstensi_integrasi) or "routers/" in low or "schemas.py" in low:
+            return True
+    return False
+
+
 def _perlu_nudge_gaya(state, deps) -> bool:
     """UPDATE-025 commit 17: one COMPUTED-STYLE VERIFICATION challenge
     per turn — UI changed, saved references exist, browser MCP tools

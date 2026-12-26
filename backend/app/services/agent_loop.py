@@ -236,6 +236,7 @@ from app.services.agent_disclosures import (  # noqa: E402, F401
     _catatan_tool,
     _fallback_ipv4_bila_ditolak,
     _kalimat_referensi_ada,
+    _perlu_nudge_e2e,
     _perlu_nudge_gaya,
     _perlu_nudge_referensi,
     _perlu_tantang_inspeksi_kode,
@@ -1313,6 +1314,7 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                         "semantic_search",
                         "verify_code",
                         "verify_html",
+                        "verify_e2e",
                         "run_tests",
                         "run_terminal",
                     ) or subagent_manager.is_subagent_tool(func_name):
@@ -1575,7 +1577,9 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                                 result = tool_dispatch.jalankan(
                                     func_name, deps.tool_executor, func_args
                                 )
-                                if func_name in ("run_tests", "verify_code", "verify_html") and isinstance(result, str):
+                                if func_name == "verify_e2e" and isinstance(result, str) and "VERDICT: PASS" in result:
+                                    state.e2e_verified_turn_ini = True
+                                if func_name in ("run_tests", "verify_code", "verify_html", "verify_e2e") and isinstance(result, str):
                                     _verified_cache[(_epoch, _cache_key)] = result[:2000]
                                 if _ls:
                                     yield deps.kirim_status(_ls)
@@ -2261,6 +2265,37 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             "📖 UI berubah sementara referensi tersimpan belum "
                             "dibaca - rekonsiliasi wajib sebelum turn ini "
                             "boleh ditutup...",
+                        )
+                    )
+                    continue
+
+                if keputusan in (
+                    loop_guards.Keputusan.CHECKPOINT,
+                    loop_guards.Keputusan.JAWAB_NORMAL,
+                ) and _perlu_nudge_e2e(state):
+                    state.nudge_e2e += 1
+                    deps.context_manager.add_message(
+                        "assistant", clean_content, reasoning_content=reasoning_content
+                    )
+                    deps.context_manager.add_message(
+                        "user",
+                        _L(
+                            state,
+                            "[SYSTEM - E2E INTEGRATION VERIFICATION REQUIRED]: You modified frontend or API files "
+                            "and are attempting to close without running `verify_e2e` (or `delegate_verifier` with `verify_e2e`). "
+                            "`npm run build` and unit `pytest` alone do NOT prove HTTP routes, JSON payloads, or UI interactions work. "
+                            "Call `verify_e2e` on the target local URL now, fix any HTTP >= 400 or console errors, and only then report completion.",
+                            "[SISTEM - WAJIB VERIFIKASI INTEGRASI E2E]: Anda mengubah file frontend atau API "
+                            "dan hendak menutup turn tanpa menjalankan `verify_e2e` (atau `delegate_verifier` dengan `verify_e2e`). "
+                            "`npm run build` dan `pytest` saja BELUM membuktikan rute HTTP, payload JSON, maupun interaksi UI berjalan. "
+                            "Panggil `verify_e2e` ke URL lokal target sekarang, perbaiki jika ada HTTP >= 400 atau console error, lalu laporkan hasilnya.",
+                        ),
+                    )
+                    yield deps.kirim_status(
+                        _L(
+                            state,
+                            "🌐 Running mandatory E2E frontend ↔ backend check...",
+                            "🌐 Menjalankan verifikasi wajib E2E frontend ↔ backend...",
                         )
                     )
                     continue
