@@ -237,6 +237,7 @@ from app.services.agent_disclosures import (  # noqa: E402, F401
     _fallback_ipv4_bila_ditolak,
     _kalimat_referensi_ada,
     _perlu_nudge_e2e,
+    _perlu_nudge_laporan_bug,
     _perlu_nudge_gaya,
     _perlu_nudge_referensi,
     _perlu_tantang_inspeksi_kode,
@@ -2291,6 +2292,39 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                             "📖 UI berubah sementara referensi tersimpan belum "
                             "dibaca - rekonsiliasi wajib sebelum turn ini "
                             "boleh ditutup...",
+                        )
+                    )
+                    continue
+
+                if keputusan in (
+                    loop_guards.Keputusan.CHECKPOINT,
+                    loop_guards.Keputusan.JAWAB_NORMAL,
+                ) and _perlu_nudge_laporan_bug(state):
+                    state.nudge_bug_report += 1
+                    deps.context_manager.add_message(
+                        "assistant", clean_content, reasoning_content=reasoning_content
+                    )
+                    deps.context_manager.add_message(
+                        "user",
+                        _L(
+                            state,
+                            "[SYSTEM - DO NOT LECTURE ON BUG REPORTS]: The user reported a concrete runtime bug "
+                            "(stuck UI / failed input / error). Do NOT reply with a manual setup tutorial. "
+                            "Immediately inspect the relevant frontend & backend code via `delegate_explorer`, "
+                            "fix the root cause (e.g., stuck loading/submitting state, modal close handler, or API payload mismatch) "
+                            "via `delegate_workers`, and prove it works using `verify_e2e`.",
+                            "[SISTEM - DILARANG MENCERAMAHI LAPORAN BUG]: Pengguna melaporkan bug nyata pada aplikasi "
+                            "(tampilan macet/stuck / input gagal / error). JANGAN membalas dengan panduan cara menjalankan server. "
+                            "Segera telusuri kode frontend & backend terkait lewat `delegate_explorer`, perbaiki akar masalahnya "
+                            "(misal state loading/submitting yang tidak di-reset saat error, tombol tutup modal, atau mismatch payload API) "
+                            "lewat `delegate_workers`, lalu buktikan hasilnya dengan `verify_e2e`.",
+                        ),
+                    )
+                    yield deps.kirim_status(
+                        _L(
+                            state,
+                            "🔍 Investigating reported bug in codebase...",
+                            "🔍 Menelusuri bug yang dilaporkan di kode proyek...",
                         )
                     )
                     continue

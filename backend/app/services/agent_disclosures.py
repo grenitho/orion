@@ -300,6 +300,43 @@ def _browser_hasil_sukses(result) -> bool:
     return not any(sig in low for sig in _BROWSER_ERR_SIGNATURES)
 
 
+_KATA_LAPORAN_BUG = (
+    "tidak bisa",
+    "nggak bisa",
+    "gak bisa",
+    "stuck",
+    "macet",
+    "hang",
+    "freeze",
+    "gagal",
+    "error",
+    "crash",
+    "blank",
+    "kosong",
+    "cek lagi",
+    "broken",
+    "not working",
+    "can't",
+    "cannot",
+)
+
+
+def _perlu_nudge_laporan_bug(state) -> bool:
+    """Blokir Orion menutup turn dengan tutorial/ceramah saat user melaporkan
+    bug/error/stuck tetapi Orion belum membaca kode maupun menjalankan verify_e2e."""
+    if not getattr(state, "ada_chat_sesi", False):
+        return False
+    if getattr(state, "nudge_bug_report", 0) >= 1:
+        return False
+    permintaan = (getattr(state, "permintaan_turn_ini", "") or "").lower().strip()
+    if not permintaan or not any(k in permintaan for k in _KATA_LAPORAN_BUG):
+        return False
+    ada_mutasi = bool(getattr(state, "files_changed_this_turn", []))
+    ada_e2e = bool(getattr(state, "e2e_verified_turn_ini", False))
+    ada_inspeksi = int(getattr(state, "baca_kode_turn_ini", 0)) > 0
+    return not (ada_mutasi or ada_e2e or ada_inspeksi)
+
+
 def _perlu_nudge_e2e(state) -> bool:
     """Pilar 2: tantang penutupan turn pada sesi live /chat jika file frontend
     atau API berubah namun belum ada bukti verify_e2e yang lulus."""
