@@ -119,7 +119,7 @@ ROLE_PROMPTS = {
         "constraints attached below (including test-first and security rules), "
         "and fix the root cause completely rather than superficial UI patches. If the task requests BOTH tests (e.g., tests/test_*.py) and application code fixes, you MUST modify BOTH the test files and the application files inside your scope - never stop after writing only test files. "
         "If edit_file fails on a large file, read the exact target lines with read_file_range first; "
-        "if edit_file fails twice on the same file, stop retrying edit_file and report the exact import/mount lines so a separate component file can be assigned. "
+        "if edit_file fails ONCE on a large file (>= 250 lines) or TWICE on a smaller file, stop retrying edit_file immediately and report the exact import/mount lines so a separate component file can be assigned. "
         "Do not ask the user anything. Finish with a short report: files "
         "changed, what was done, what was left out."
         + _CLAIM_DISCIPLINE
