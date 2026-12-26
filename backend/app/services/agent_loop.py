@@ -723,6 +723,32 @@ async def aliran_agent(state: SessionState, deps: Deps) -> AsyncIterator[str]:
                 )
                 or getattr(state, "nir_mutasi_beruntun", 0) >= 15
             ):
+                if getattr(state, "auto_pivot_komponen_count", 0) < 2:
+                    state.auto_pivot_komponen_count = getattr(state, "auto_pivot_komponen_count", 0) + 1
+                    state.nir_mutasi_beruntun = 0
+                    state.edit_gagal_beruntun = 0
+                    deps.context_manager.add_message(
+                        "user",
+                        _L(
+                            state,
+                            "[SYSTEM - AUTO COMPONENT SPLIT]: Editing the large file did not line up cleanly. "
+                            "Do NOT pause or ask the user to reply. Immediately split the UI/feature into small, "
+                            "standalone component files (e.g. `frontend/src/components/<FeatureName>.jsx`) via "
+                            "`delegate_workers`, and keep the edit to the parent file strictly to a minimal import + mount tag.",
+                            "[SISTEM - PEMECAHAN KOMPONEN OTOMATIS]: Edit pada file besar belum pas. "
+                            "JANGAN berhenti atau meminta balasan pengguna. Segera pecah tampilan/fitur menjadi file "
+                            "komponen terpisah yang kecil (misal `frontend/src/components/<NamaKomponen>.jsx`) lewat "
+                            "`delegate_workers`, dan batasi edit di file induk hanya pada baris import + tag mount minimal.",
+                        ),
+                    )
+                    yield deps.kirim_status(
+                        _L(
+                            state,
+                            "🧩 Auto-splitting into smaller components...",
+                            "🧩 Otomatis memecah ke komponen kecil...",
+                        )
+                    )
+                    continue
                 yield deps.kirim_status(
                     _L(
                         state,
